@@ -84,7 +84,24 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
   float curtain = step(st, 4.5) * step(0.55, seed) * (1.0 - step(curtainW, min(p.x, s.x - p.x) / s.x));
   glassCol = mix(glassCol, vec3(0.80, 0.74, 0.62), curtain * 0.8);
 
-  if (st < 0.5) {                       // plain
+  if (st > 21.5) {                      // massing facade (distant LOD): a whole wall in one quad,
+    // windows repeating per bay and per floor; 22 = punched windows in the wall colour, 23 = glazed grid
+    float fh = 3.3;
+    float bw = st < 22.5 ? 2.4 : 1.6;
+    vec2 cell = floor(p / vec2(bw, fh));
+    vec2 lp = p - cell * vec2(bw, fh);
+    float pane = wHash(cell.x * 7.13 + cell.y * 3.71 + seed * 31.0);
+    float floorLit = wHash(cell.y * 1.37 + seed * 11.0);
+    glow = (pane < 0.3 || floorLit < 0.15) ? 0.0 : 0.3 + 0.5 * pane;
+    if (st < 22.5) {
+      office = 0.2;
+      glass = step(0.5, lp.x) * step(lp.x, bw - 0.5) * step(0.95, lp.y) * step(lp.y, fh - 0.55);
+    } else {
+      office = 1.0;
+      glassCol = mix(glassCol, base * 0.55, 0.35);
+      glass = step(0.07, lp.x) * step(0.8, lp.y) * step(lp.y, fh - 0.12);
+    }
+  } else if (st < 0.5) {                // plain
     glass = step(0.07, edge);
   } else if (st < 1.5) {                // cross mullions
     glass = step(0.07, edge) * step(0.03, abs(p.x - s.x * 0.5)) * step(0.03, abs(p.y - s.y * 0.6));

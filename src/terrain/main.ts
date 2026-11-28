@@ -161,7 +161,7 @@ function overviewPose(m: TerrainMap): [THREE.Vector3, THREE.Vector3] {
 
 // ---------------------------------------------------------------- site labels
 
-const KIND_LABEL = { city: 'Main city', town: 'Town', farm: 'Farmland', island: 'Island district' } as const;
+const KIND_LABEL = { city: 'Main city', town: 'Town', farm: 'Farmland', island: 'Island district', airport: 'Airport' } as const;
 
 function buildLabels(m: TerrainMap): void {
   for (const c of [...labels.children]) {
@@ -177,8 +177,7 @@ function buildLabels(m: TerrainMap): void {
     labels.add(o);
   };
   for (const s of m.sites) add(s.name, KIND_LABEL[s.kind], s.x, Math.max(0, heightAt(m, s.x, s.z)) + 40, s.z);
-  if (m.mountain) {
-    const M = m.mountain;
+  for (const M of m.mountains) {
     // label the actual summit near the nominal centre
     let best = { x: M.x, z: M.z, h: -Infinity };
     for (let q = 0; q < 400; q++) {
@@ -246,7 +245,7 @@ function drawMinimap(): void {
     l.pts.forEach((p, q) => (q ? mctx.lineTo(toPx(p.x), toPx(p.z)) : mctx.moveTo(toPx(p.x), toPx(p.z))));
     mctx.stroke();
   }
-  const SITE_COL = { city: '#ff5a4f', town: '#ff9b3d', farm: '#e6d34f', island: '#c46bff' } as const;
+  const SITE_COL = { city: '#ff5a4f', town: '#ff9b3d', farm: '#e6d34f', island: '#c46bff', airport: '#7c8cff' } as const;
   for (const s of map.sites) {
     mctx.strokeStyle = SITE_COL[s.kind];
     mctx.lineWidth = 1.5;

@@ -1,0 +1,266 @@
+/**
+ * Progressive, three-level chunked rendering for a whole city.
+ *
+ *   level 2 - massing (volumes + window-grid walls), built for every chunk first
+ *   level 1 - far (silhouettes, facades, trees), built within `farDist`
+ *   level 0 - near (full detail), built within `nearDist`, dropped again when the camera leaves
+ *
+ * Work (generating lot models, meshing them) is spread over frames: `pump` spends at most `budgetMs`
+ * per call, nearest chunks first, so the page stays responsive while the city fills in. Each chunk
+ * shows exactly one level: the one it wants if built, otherwise the closest built one.
+ */
+import * as THREE from 'three';
+import { MeshBuilder } from '../buildings/mesher/MeshBuilder';
+import { buildLotGeometry } from '../buildings/mesher/lotMesher';
+import { buildMassingGeometry } from '../buildings/mesher/massingMesher';
+import { massTop, roofRise, type DetailOptions, type HouseModel } from '../buildings/spec';
+import type { CityMaterials } from '../render/materials';
+import type { CityLot } from './layout';
+import { SIDEWALK } from './layout';
+import { generateCityLot } from './lots';
+
+export interface CityLotInstance {
+  index: number;
+  lot: CityLot;
+  model?: HouseModel;
+  bounds?: THREE.Box3;
+}
+
+interface Chunk {
+  key: string;
+  centre: THREE.Vector3;
+  box: THREE.Box3;
+  lots: CityLotInstance[];
+  levels: (THREE.Group | null)[];
+  tris: number[];
+  want: number;
+  shown: number;
+  dist: number;
+}
+
+interface Job {
+  chunk: Chunk;
+  level: number;
+  builder: MeshBuilder;
+  next: number;
+}
+
+const MESH_OPTS = { apronDepth: SIDEWALK, streetTreeZ: -(1.6 + 0.6) };
+
+export class CityChunks {
+  readonly root = new THREE.Group();
+  nearDist = 260;
+  farDist = 900;
+  budgetMs = 9;
+  readonly lots: CityLotInstance[] = [];
+  private chunks: Chunk[] = [];
+  private job: Job | null = null;
+  private modelsLeft = 0;
+  private details: DetailOptions;
+
+  constructor(
+    private readonly mats: CityMaterials,
+    lots: CityLot[],
+    details: DetailOptions,
+    chunkSize = 150,
+  ) {
+    this.details = details;
+    const groups = new Map<string, Chunk>();
+    const p = new THREE.Vector3();
+    lots.forEach((lot, index) => {
+      // Lot centre in world space.
+      p.set(lot.plan.w / 2, 0, lot.plan.d / 2).applyMatrix4(lot.matrix);
+      const key = `${Math.floor(p.x / chunkSize)},${Math.floor(p.z / chunkSize)}`;
+      let ch = groups.get(key);
+      if (!ch) {
+        ch = { key, centre: new THREE.Vector3(), box: new THREE.Box3(), lots: [], levels: [null, null, null], tris: [0, 0, 0], want: 2, shown: -1, dist: Infinity };
+        groups.set(key, ch);
+      }
+      const inst: CityLotInstance = { index, lot };
+      ch.lots.push(inst);
+      this.lots.push(inst);
+      ch.box.expandByPoint(p.clone());
+    });
+    for (const ch of groups.values()) {
+      ch.box.expandByScalar(40);
+      ch.box.getCenter(ch.centre);
+      this.chunks.push(ch);
+    }
+    this.modelsLeft = this.lots.length;
+  }
+
+  /** 0..1: share of lots with models and chunks with at least the massing level. */
+  get progress(): number {
+    const meshed = this.chunks.filter((c) => c.levels[2]).length / Math.max(1, this.chunks.length);
+    return 0.5 * (1 - this.modelsLeft / Math.max(1, this.lots.length)) + 0.5 * meshed;
+  }
+
+  get ready(): boolean {
+    return this.modelsLeft === 0 && this.chunks.every((c) => c.levels[2]);
+  }
+
+  /** Do up to `budgetMs` of work for the camera at `cam`; returns true if anything visible changed. */
+  pump(cam: THREE.Vector3): boolean {
+    const t0 = performance.now();
+    let changed = false;
+    for (const ch of this.chunks) {
+      ch.dist = ch.box.distanceToPoint(cam);
+      ch.want = ch.dist < this.nearDist ? 0 : ch.dist < this.farDist ? 1 : 2;
+      // Free near detail that is well out of range.
+      if (ch.levels[0] && ch.dist > this.nearDist * 2.2 && ch.want !== 0) {
+        this.disposeLevel(ch, 0);
+        changed = true;
+      }
+      if (this.updateShown(ch)) changed = true;
+    }
+    while (performance.now() - t0 < this.budgetMs) {
+      if (!this.job) {
+        this.job = this.nextJob();
+        if (!this.job) break;
+      }
+      const j = this.job;
+      // Generate this lot's model if needed, then mesh it into the job's builder.
+      const inst = j.chunk.lots[j.next];
+      if (!inst.model) this.makeModel(inst);
+      const geo = j.level === 2 ? buildMassingGeometry(inst.model!) : buildLotGeometry(inst.model!, { ...MESH_OPTS, lod: j.level as 0 | 1 });
+      j.builder.appendFrom(geo, this.toChunk(j.chunk).multiply(inst.lot.matrix));
+      j.next++;
+      if (j.next >= j.chunk.lots.length) {
+        const g = j.builder.build(this.mats.materials, this.mats.depthMaterials);
+        g.position.copy(j.chunk.centre).setY(0);
+        g.updateMatrixWorld(true);
+        g.visible = false;
+        if (j.level === 2) g.traverse((o) => o instanceof THREE.Mesh && (o.castShadow = false));
+        this.root.add(g);
+        j.chunk.levels[j.level] = g;
+        j.chunk.tris[j.level] = j.builder.triangleCount;
+        this.job = null;
+        if (this.updateShown(j.chunk)) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private toChunk(ch: Chunk): THREE.Matrix4 {
+    return new THREE.Matrix4().makeTranslation(-ch.centre.x, 0, -ch.centre.z);
+  }
+
+  private makeModel(inst: CityLotInstance): void {
+    inst.model = generateCityLot(inst.lot, this.details);
+    // Safety net: a generator pushed outside its comfort zone can produce absurd geometry. Check the
+    // full mesh extent once and fall back to a mid-rise if anything strays far from the lot.
+    if (!sane(inst.model)) inst.model = generateCityLot({ ...inst.lot, plan: { ...inst.lot.plan, kind: 'midrise', form: undefined, style: undefined } }, this.details);
+    inst.bounds = lotBounds(inst.model, inst.lot.matrix);
+    this.modelsLeft--;
+  }
+
+  /** Next level to build: massing everywhere first, then wanted levels, nearest chunks first. */
+  private nextJob(): Job | null {
+    let best: Chunk | null = null;
+    let level = -1;
+    for (const ch of this.chunks) {
+      if (!ch.levels[2] && (!best || level !== 2 || ch.dist < best.dist)) {
+        best = ch;
+        level = 2;
+      }
+    }
+    if (!best) {
+      for (const ch of this.chunks) {
+        if (ch.want < 2 && !ch.levels[ch.want] && (!best || ch.dist < best.dist)) {
+          best = ch;
+          level = ch.want;
+        }
+      }
+    }
+    if (!best) {
+      // Idle: finish generating models (picking, labels and animation need them all).
+      const inst = this.lots.find((l) => !l.model);
+      if (inst) this.makeModel(inst);
+      return null;
+    }
+    return { chunk: best, level, builder: new MeshBuilder(), next: 0 };
+  }
+
+  private updateShown(ch: Chunk): boolean {
+    let show = ch.levels[ch.want] ? ch.want : -1;
+    if (show < 0) {
+      // Closest built level to the wanted one.
+      for (const d of [1, 2]) {
+        if (ch.levels[ch.want + d]) {
+          show = ch.want + d;
+          break;
+        }
+        if (ch.want - d >= 0 && ch.levels[ch.want - d]) {
+          show = ch.want - d;
+          break;
+        }
+      }
+    }
+    if (show === ch.shown) return false;
+    ch.levels.forEach((g, i) => g && (g.visible = i === show));
+    ch.shown = show;
+    return true;
+  }
+
+  private disposeLevel(ch: Chunk, level: number): void {
+    const g = ch.levels[level];
+    if (!g) return;
+    g.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+    g.removeFromParent();
+    ch.levels[level] = null;
+    if (ch.shown === level) ch.shown = -1;
+    if (this.job && this.job.chunk === ch && this.job.level === level) this.job = null;
+  }
+
+  /** Nearest lot whose bounds the ray hits. */
+  pick(ray: THREE.Ray): CityLotInstance | null {
+    let best: CityLotInstance | null = null;
+    let bestD = Infinity;
+    const hit = new THREE.Vector3();
+    for (const l of this.lots) {
+      if (!l.bounds || !ray.intersectBox(l.bounds, hit)) continue;
+      const d = hit.distanceToSquared(ray.origin);
+      if (d < bestD) {
+        bestD = d;
+        best = l;
+      }
+    }
+    return best;
+  }
+
+  stats(): { chunks: number; levels: number[]; tris: number } {
+    const levels = [0, 0, 0];
+    let tris = 0;
+    for (const ch of this.chunks) {
+      if (ch.shown >= 0) {
+        levels[ch.shown]++;
+        tris += ch.tris[ch.shown];
+      }
+    }
+    return { chunks: this.chunks.length, levels, tris };
+  }
+
+  dispose(): void {
+    for (const ch of this.chunks) for (let l = 0; l < 3; l++) this.disposeLevel(ch, l);
+    this.root.clear();
+    this.job = null;
+  }
+}
+
+function sane(m: HouseModel): boolean {
+  const g = buildMassingGeometry(m) as unknown as { buckets: Map<string, { pos: number[] }> };
+  const lim = Math.max(m.lot.width, m.lot.depth) * 2 + 60;
+  for (const bk of g.buckets.values()) for (let i = 0; i < bk.pos.length; i += 3) if (!(Math.abs(bk.pos[i]) < lim && Math.abs(bk.pos[i + 2]) < lim && Math.abs(bk.pos[i + 1]) < 900)) return false;
+  for (const p of m.props) if (!(Math.abs(p.x) < lim && Math.abs(p.z) < lim && Math.abs(p.y ?? 0) < 900)) return false;
+  return Number.isFinite(m.height ?? 0) && (m.height ?? 0) < 900;
+}
+
+function lotBounds(m: HouseModel, matrix: THREE.Matrix4): THREE.Box3 {
+  const h = Math.max(
+    3,
+    m.height ?? 0,
+    ...m.masses.map((ms) => massTop(ms) + roofRise(ms)),
+    ...(m.polyMasses ?? []).map((pm) => pm.baseY + pm.floors * pm.floorHeight),
+  ) + 2;
+  return new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(m.lot.width, h, m.lot.depth)).applyMatrix4(matrix);
+}

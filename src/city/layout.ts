@@ -1,0 +1,1585 @@
+/**
+ * City layout: turns the terrain's sites into an organic street network, blocks and lots.
+ *
+ *   1. Main roads: curving radial avenues out of downtown, ring roads round it, a waterfront drive
+ *      along the coast, and the bridge avenue (towns: a main street, a cross street and a ring lane;
+ *      the island: the bridge avenue and a ring road). All clipped to dry, flat land inside the site.
+ *   2. The main roads cut the site into areas. Each area gets its own grid of side streets, turned to
+ *      line up with its longest main road; block sizes come from the area's district, and the old
+ *      town's streets are deliberately irregular. Big uses (stadium, university, hospital, landmark
+ *      hotels...) reserve their ground along a main road first, and side streets go round them.
+ *   3. Everything is merged into one planar road graph; its faces are the blocks (any shape).
+ *   4. Each block is inset to its curb line and sidewalk; rectangular lots are packed along every edge
+ *      (front on the street, depth fitted so they stay inside and don't overlap), building types drawn
+ *      from the district.
+ *   5. Heights: the sites are regraded (relief compressed), blocks are flat pads flush with their
+ *      streets, highways are trimmed and joined to the network, trees are cleared from what's built.
+ *
+ * Lot-local frame (as in the Building Lab): x along the street, z into the lot, street on the -z side;
+ * `matrix` maps lot-local to world.
+ */
+import * as THREE from 'three';
+import { RNG, hashSeed } from '../core/rng';
+import { Noise2D, smoothstep } from '../terrain/noise';
+import { heightAt, slopeAt, type LinkPoint, type Site, type TerrainMap } from '../terrain/generate';
+import { CIVIC_LOTS, type CivicForm } from '../buildings/types/civic';
+import { WORSHIP_STYLES, type WorshipStyle } from '../buildings/types/worship';
+import { HOTEL_LOTS, type HotelStyle } from '../buildings/types/hotel';
+import { POWER_LOTS, type PowerStyle } from '../buildings/types/power';
+import { FARM_LOTS, type FarmStyle } from '../buildings/types/farm';
+import { makeCityPlan, perimeter, pickPlan as pickPlanType, ring, wander, type CityPlan, type Major } from './plans';
+import type { Crane, Ship } from './portMesh';
+import { AIRPORT, type Airport } from './airportMesh';
+import { segCross } from './graph';
+import { routeRailway, type Railway } from './railway';
+import { RoadGraph, centroid, clipToPoly, inPoly, inset, polyArea, quadsOverlap, simplify, type P2, type Rect4 } from './graph';
+
+export type District = 'cbd' | 'inner' | 'oldtown' | 'midres' | 'suburb' | 'elite' | 'markaz' | 'industrial' | 'port' | 'townCenter' | 'town' | 'island' | 'rural';
+export type LotKind = 'house' | 'row' | 'midrise' | 'apartment' | 'retail' | 'industrial' | 'civic' | 'worship' | 'hotel' | 'power' | 'farm' | 'tower' | 'port';
+
+export interface LotPlan {
+  kind: LotKind;
+  w: number;
+  d: number;
+  civic?: CivicForm;
+  worship?: WorshipStyle;
+  hotel?: HotelStyle;
+  power?: PowerStyle;
+  farm?: FarmStyle;
+  /** Retail / industrial / apartment form, or a stadium design. */
+  form?: string;
+  /** Palette style for houses / mid-rises. */
+  style?: string;
+  /** Landmark label. */
+  label?: string;
+}
+export interface CityLot {
+  plan: LotPlan;
+  seed: number;
+  matrix: THREE.Matrix4;
+  district: District;
+  /** Index into map.sites (-1 for outskirts: power station, farmsteads). */
+  site: number;
+}
+export interface Road {
+  ax: number;
+  az: number;
+  ay: number;
+  bx: number;
+  bz: number;
+  by: number;
+  /** Asphalt half width. */
+  hw: number;
+  arterial: boolean;
+  /** A railway segment (meshed as track). */
+  rail?: boolean;
+  /** Rail only: the end is a level crossing with this disc radius (a / b end). */
+  crossA?: number;
+  crossB?: number;
+}
+export interface RoadNode {
+  x: number;
+  z: number;
+  y: number;
+  /** Junction disc radius. */
+  r: number;
+  /** 'only' = a bend in the railway (no disc), 'crossing' = a level crossing. */
+  rail?: 'only' | 'crossing';
+}
+export interface Pad {
+  /** Curb-line polygon (counter-clockwise). */
+  pts: P2[];
+  /** Sidewalk top. */
+  top: number;
+  bottom: number;
+  /** Colour of the ground inside the sidewalk ring. */
+  inner: string;
+  /** Sidewalk ring with curbs, verges and lamps (false: a plain pad, e.g. a farmstead). */
+  street: boolean;
+  /** District (street furniture depends on it). */
+  district?: District;
+  /** Half width of the road along each edge (edge i runs pts[i] -> pts[i + 1]). */
+  hws?: number[];
+  /** Edges that face the railway (fenced, no lamps, no lot fronts). */
+  rails?: boolean[];
+}
+export interface CityLabel {
+  text: string;
+  sub: string;
+  x: number;
+  y: number;
+  z: number;
+  kind: 'site' | 'landmark' | 'district';
+}
+export interface CityLayout {
+  /** The city's plan type and its real-world model (e.g. 'sectors', 'Islamabad'). */
+  plan: { type: string; variant: string };
+  /** Every block's curb outline and district, for the zoning map. */
+  blocks: { pts: P2[]; district: District }[];
+  lots: CityLot[];
+  roads: Road[];
+  nodes: RoadNode[];
+  pads: Pad[];
+  labels: CityLabel[];
+  /** Port: ship-to-shore cranes and moored ships (meshed separately). */
+  port: { cranes: Crane[]; ships: Ship[] };
+  /** The airport, if a site was found. */
+  airport: Airport | null;
+  /** The railway outside the city (and the full line for trains), if any. */
+  railway: Railway | null;
+  /** Extra trees (pocket parks in leftover corners), [x, y, z, scale, kind] like the terrain's. */
+  trees: number[];
+  ms: number;
+}
+
+/** Sidewalk band between the curb line and the lot front: curb 0.2 + verge 1.2 + sidewalk 1.6. */
+export const SIDEWALK = 3;
+
+// ---------------------------------------------------------------- lot plans by kind
+
+const SIZE: Record<string, [number, number, number, number]> = {
+  house: [12, 18, 22, 34],
+  villa: [24, 34, 30, 44],
+  port: [70, 120, 60, 100],
+  row: [20, 36, 20, 30],
+  midrise: [14, 26, 20, 30],
+  apartment: [28, 50, 28, 46],
+  tower: [36, 54, 38, 54],
+  retail: [18, 44, 22, 40],
+  retailBig: [60, 85, 60, 80],
+  industrial: [50, 90, 50, 85],
+  hotel: [42, 60, 46, 60],
+};
+
+const SMALL_CIVIC: [CivicForm, number][] = [['clinic', 5], ['fireStation', 2], ['policeStation', 2], ['parkingGarage', 3], ['busStand', 1], ['utility', 1], ['park', 3]];
+const SMALL_WORSHIP: WorshipStyle[] = ['localMosque', 'localMosque', 'localMosque', 'colonial', 'modernChurch', 'nagara', 'pagoda'];
+
+type KindWeights = [string, number][];
+const DISTRICT_MIX: Record<District, KindWeights> = {
+  cbd: [['tower', 64], ['apartment', 14], ['hotel', 8], ['midrise', 5], ['retail', 3], ['civic:parkingGarage', 5]],
+  inner: [['midrise', 30], ['apartment', 24], ['retail', 12], ['tower', 14], ['row', 6], ['hotel', 4], ['civic', 6], ['worship', 4]],
+  oldtown: [['midrise', 46], ['row', 20], ['retail', 18], ['worship', 8], ['civic', 4], ['apartment', 4]],
+  elite: [['villa', 72], ['apartment', 8], ['civic:park', 6], ['retail', 4], ['worship', 3], ['civic:clinic', 3]],
+  markaz: [['midrise', 40], ['retail', 34], ['apartment', 8], ['worship', 8], ['civic', 6], ['hotel', 4]],
+  port: [['port', 55], ['industrial', 45]],
+  midres: [['row', 30], ['apartment', 24], ['midrise', 20], ['house', 12], ['retail', 6], ['civic', 4], ['worship', 3]],
+  suburb: [['house', 58], ['row', 22], ['retail', 5], ['civic', 5], ['worship', 4], ['apartment', 6]],
+  industrial: [['industrial', 70], ['retailBig', 12], ['civic:utility', 5], ['civic:collectionPoint', 4]],
+  townCenter: [['midrise', 34], ['retail', 30], ['row', 22], ['civic', 6], ['worship', 6]],
+  town: [['house', 52], ['row', 24], ['midrise', 8], ['retail', 6], ['civic', 5], ['worship', 5]],
+  island: [['hotel', 30], ['tower', 30], ['apartment', 18], ['retail', 10], ['midrise', 8], ['civic:park', 4]],
+  rural: [['house', 1]],
+};
+
+/** Lots fronting a main road in residential districts: shops and mid-rises (a high street). */
+const CORRIDOR: KindWeights = [['midrise', 44], ['retail', 32], ['apartment', 12], ['hotel', 4], ['civic', 4], ['worship', 4]];
+const CORRIDOR_DISTRICTS = new Set<District>(['inner', 'midres', 'suburb', 'town', 'markaz']);
+
+/** Side-street spacing per district: [along the area's main road, across it]. */
+const SPACING: Record<District, [number, number]> = {
+  cbd: [95, 80],
+  inner: [85, 66],
+  oldtown: [52, 42],
+  elite: [150, 100],
+  markaz: [80, 60],
+  port: [170, 140],
+  midres: [105, 62],
+  suburb: [115, 64],
+  industrial: [160, 130],
+  townCenter: [80, 56],
+  town: [105, 62],
+  island: [90, 72],
+  rural: [200, 200],
+};
+
+const STREET_HW: Record<District, number> = { elite: 4.5, markaz: 4.5, port: 5, cbd: 5, inner: 4.5, oldtown: 3, midres: 4, suburb: 3.5, industrial: 5, townCenter: 4, town: 3.5, island: 4.5, rural: 3.5 };
+
+/** A plan of `key` that fits `maxDepth` (null if it can't). */
+function planOf(rng: RNG, key: string, district: District, maxDepth: number): LotPlan | null {
+  const [kind, sub] = key.split(':');
+  const fitWD = (r: [number, number, number, number]) => (r[2] > maxDepth + 0.5 ? null : { w: rng.range(r[0], r[1]), d: Math.min(maxDepth, rng.range(r[2], r[3])) });
+  if (kind === 'civic') {
+    const pool = sub ? ([[sub as CivicForm, 1]] as [CivicForm, number][]) : SMALL_CIVIC;
+    const options = pool.filter(([f]) => CIVIC_LOTS[f][2] <= maxDepth + 0.5);
+    if (!options.length) return null;
+    const form = rng.weighted(options);
+    const s = fitWD(CIVIC_LOTS[form]);
+    return s ? { kind: 'civic', civic: form, ...s } : null;
+  }
+  if (kind === 'worship') {
+    const options = SMALL_WORSHIP.filter((w) => WORSHIP_STYLES[w].lot[2] <= maxDepth + 0.5);
+    if (!options.length) return null;
+    const st = rng.pick(options);
+    const s = fitWD(WORSHIP_STYLES[st].lot);
+    return s ? { kind: 'worship', worship: st, ...s } : null;
+  }
+  if (kind === 'hotel') {
+    const st: HotelStyle = district === 'island' ? rng.pick<HotelStyle>(['business', 'cylinders', 'business']) : 'business';
+    const s = fitWD(HOTEL_LOTS[st]);
+    return s ? { kind: 'hotel', hotel: st, ...s } : null;
+  }
+  if (kind === 'villa') {
+    const s = fitWD(SIZE.villa);
+    return s ? { kind: 'house', style: rng.pick(['modern', 'traditional', 'modern']), ...s } : null;
+  }
+  if (kind === 'port') {
+    const s = fitWD(SIZE.port);
+    return s ? { kind: 'port', ...s } : null;
+  }
+  if (kind === 'retailBig') {
+    const s = fitWD(SIZE.retailBig);
+    return s ? { kind: 'retail', form: rng.pick(['bigBox', 'carDealer']), ...s } : null;
+  }
+  const s = fitWD(SIZE[kind]);
+  if (!s) return null;
+  const p: LotPlan = { kind: kind as LotKind, ...s };
+  if (kind === 'retail') p.form = district === 'townCenter' || district === 'inner' || district === 'oldtown' ? rng.pick(['bazaar', 'bazaar', 'stripMall']) : rng.pick(['stripMall', 'bazaar', 'gasStation']);
+  if (kind === 'midrise' && (district === 'townCenter' || district === 'town' || district === 'oldtown')) p.style = 'southAsian';
+  if (kind === 'apartment' && district === 'cbd') p.form = 'tower';
+  if (kind === 'industrial') p.form = rng.pick(['warehouse', 'factory']);
+  return p;
+}
+
+function pickPlan(rng: RNG, district: District, primary: string, maxDepth: number, corridor = false): LotPlan | null {
+  const mix = (corridor ? CORRIDOR : DISTRICT_MIX[district]).map(([k, w]) => [k, k === primary ? w * 4 : w] as [string, number]);
+  for (let t = 0; t < 6; t++) {
+    const p = planOf(rng, rng.weighted(mix), district, maxDepth);
+    if (p) return p;
+  }
+  return planOf(rng, 'house', district, maxDepth);
+}
+
+/** Minimum width a plan can be squeezed to. */
+function minWidth(p: LotPlan): number {
+  if (p.kind === 'civic' && p.civic) return CIVIC_LOTS[p.civic][0];
+  if (p.kind === 'worship' && p.worship) return WORSHIP_STYLES[p.worship].lot[0];
+  if (p.kind === 'hotel' && p.hotel) return HOTEL_LOTS[p.hotel][0];
+  const key = p.kind === 'retail' && (p.form === 'bigBox' || p.form === 'carDealer') ? 'retailBig' : p.kind === 'house' && p.w >= 24 ? 'villa' : p.kind;
+  return SIZE[key]?.[0] ?? p.w;
+}
+function minDepth(p: LotPlan): number {
+  if (p.kind === 'civic' && p.civic) return CIVIC_LOTS[p.civic][2];
+  if (p.kind === 'worship' && p.worship) return WORSHIP_STYLES[p.worship].lot[2];
+  if (p.kind === 'hotel' && p.hotel) return HOTEL_LOTS[p.hotel][2];
+  const key = p.kind === 'retail' && (p.form === 'bigBox' || p.form === 'carDealer') ? 'retailBig' : p.kind;
+  return SIZE[key]?.[2] ?? p.d;
+}
+
+// ---------------------------------------------------------------- site configuration
+
+interface SiteCfg {
+  site: number;
+  /** Downtown / town centre. */
+  c: P2;
+  /** Unit vector "inland" (city) or "towards the city" (towns, island). */
+  v: P2;
+  R: number;
+  valid: (x: number, z: number) => boolean;
+  district: (x: number, z: number) => District;
+  majors: Major[];
+  specials: SpecialReq[];
+  /** Plan hooks (main city): side-street layout per area, corner chamfers, area names. */
+  side?: CityPlan['side'];
+  chamfer?: number;
+  areaName?: CityPlan['areaName'];
+}
+
+interface SpecialReq {
+  plan: LotPlan;
+  /** Higher is better; -Infinity = not here. */
+  score: (x: number, z: number, d: District) => number;
+}
+
+interface Reserved {
+  rect: Rect4;
+  /** Front-left corner, along-street and inward unit vectors. */
+  o: P2;
+  t: P2;
+  n: P2;
+  plan: LotPlan;
+  district: District;
+}
+
+// ---------------------------------------------------------------- main entry
+
+export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityLayout {
+  const t0 = performance.now();
+  const seed = map.params.seed;
+  const rng = new RNG(hashSeed(seed, 0xc17));
+  const noise = new Noise2D(hashSeed(seed, 0xd15));
+  const H0 = map.heights.slice(); // original ground, for validity tests
+  const h0 = (x: number, z: number) => sampleArr(H0, map, x, z);
+  const sites = map.sites;
+  const cityIdx = sites.findIndex((s) => s.kind === 'city');
+  const islandIdx = sites.findIndex((s) => s.kind === 'island');
+  const city = sites[cityIdx];
+  const bridge = map.links.find((l) => l.kind === 'bridge');
+  const lots: CityLot[] = [];
+  const roads: Road[] = [];
+  const nodes: RoadNode[] = [];
+  const pads: Pad[] = [];
+  const labels: CityLabel[] = [];
+  const extraTrees: number[] = [];
+  const blockList: { pts: P2[]; district: District }[] = [];
+  let planInfo = { type: 'radial', variant: 'Paris' };
+  let railCity: P2[] = [];
+  /** City railway nodes: where it enters (by the waterfront) and leaves (inland) the network. */
+  let railEnds: { a: { x: number; z: number; y: number }; b: { x: number; z: number; y: number } } | null = null;
+  let lotSeed = 0;
+  const nextSeed = () => hashSeed(seed, 0x10f, lotSeed++);
+
+  const nearBridge = (x: number, z: number, pad: number) => {
+    if (!bridge) return false;
+    for (const p of bridge.pts) if (Math.hypot(p.x - x, p.z - z) < pad && p.y - h0(p.x, p.z) > 1.2) return true;
+    return false;
+  };
+  const dryFlat = (x: number, z: number) => {
+    if (Math.abs(x) > map.size / 2 - 40 || Math.abs(z) > map.size / 2 - 40) return false;
+    return h0(x, z) > 1.8 && map.water[sampleIndex(map, x, z)] === 0 && slopeAt(map, x, z) < 0.2;
+  };
+
+  // ---- 1. Regrade the city and towns: compress the relief so blocks can sit flush with their streets.
+  for (const s of sites) {
+    if (s.kind !== 'city' && s.kind !== 'town') continue;
+    const ref = s.kind === 'city' ? 3 : h0(s.x, s.z);
+    forDisc(map, s.x, s.z, s.r * 1.6, (k, x, z) => {
+      const dn = outlineDn(s, x, z);
+      if (dn > 1.45) return;
+      const h = map.heights[k];
+      if (h <= 0.5) return;
+      const hc = s.kind === 'city' && h < ref ? h : ref + (h - ref) * 0.22;
+      map.heights[k] = h + (hc - h) * smoothstep(1.45, 1.0, dn);
+    });
+  }
+  const hAt = (x: number, z: number) => heightAt(map, x, z);
+
+  // ---- 2. Site configurations.
+  const cfgs: SiteCfg[] = [];
+  {
+    const R = city.r;
+    const landing: P2 = bridge ? [bridge.pts[0].x, bridge.pts[0].z] : coastPoint(map, h0, city);
+    const v: P2 = bridge ? norm([bridge.pts[0].x - bridge.pts[bridge.pts.length - 1].x, bridge.pts[0].z - bridge.pts[bridge.pts.length - 1].z]) : [-map.seaDir[0], -map.seaDir[1]];
+    const along: P2 = [v[1], -v[0]];
+    const indSign = rng.chance(0.5) ? 1 : -1;
+    const type = pickPlanType(rng, forcedPlan);
+    const plan = makeCityPlan(type, { rng, noise, map, h0, city, landing, v, along, R, indSign });
+    planInfo = { type: plan.type, variant: plan.variant };
+    // The city runs right down to its waterfront, even where that's a little past its nominal outline.
+    const nearCoast = (x: number, z: number) => {
+      for (let d = 0; d <= 420; d += 30) if (h0(x - v[0] * d, z - v[1] * d) < 0.5) return true;
+      return false;
+    };
+    const valid = (x: number, z: number) => {
+      if (!dryFlat(x, z) || nearBridge(x, z, 16)) return false;
+      const dn = outlineDn(city, x, z);
+      return dn < 1 || (dn < 1.4 && nearCoast(x, z));
+    };
+    // The railway: off the bridge's track (4.6 m right of the deck centre) or from the waterfront, then
+    // inland at an angle to the avenues, out the far side of the city.
+    let railStart: P2 = landing;
+    if (bridge) {
+      const d = norm([bridge.pts[1].x - bridge.pts[0].x, bridge.pts[1].z - bridge.pts[0].z]);
+      railStart = [landing[0] + d[1] * 4.6, landing[1] - d[0] * 4.6];
+    }
+    const railSide = -indSign;
+    const ra = Math.atan2(v[1], v[0]) + railSide * rng.range(0.45, 0.7);
+    railCity = wander(rng, noise, railStart, [Math.cos(ra), Math.sin(ra)], R * 2.4, 40, 0.02);
+    const majors: Major[] = [...plan.majors, { pts: railCity, hw: 4.5, rail: true }];
+    const specials = citySpecials(rng, plan.cbd, v, along, R, indSign, plan.landmarkBias, railCity);
+    cfgs.push({ site: cityIdx, c: plan.cbd, v, R, valid, district: plan.district, majors, specials, side: plan.side, chamfer: plan.chamfer, areaName: plan.areaName });
+  }
+  for (let s = 0; s < sites.length; s++) {
+    const t = sites[s];
+    if (t.kind !== 'town') continue;
+    const v = norm([city.x - t.x, city.z - t.z]);
+    const c: P2 = [t.x, t.z];
+    const R = t.r;
+    const majors: { pts: P2[]; hw: number }[] = [];
+    const back: P2 = [c[0] - v[0] * R * 1.3, c[1] - v[1] * R * 1.3];
+    majors.push({ pts: wander(rng, noise, back, v, R * 2.6, 40, 0.07), hw: 6 });
+    const side: P2 = [v[1], -v[0]];
+    majors.push({ pts: wander(rng, noise, [c[0] - side[0] * R * 1.2, c[1] - side[1] * R * 1.2], side, R * 2.4, 40, 0.08), hw: 5 });
+    majors.push(ring(noise, c, R * 0.62, 0.1, 4.5));
+    majors.push(perimeter(t, 0.95, 4.5));
+    for (let k = 0; k < 2; k++) {
+      const a = rng.range(0, Math.PI * 2);
+      majors.push({ pts: wander(rng, noise, c, [Math.cos(a), Math.sin(a)], R * 1.3, 40, 0.1), hw: 4.5 });
+    }
+    cfgs.push({
+      site: s,
+      c,
+      v,
+      R,
+      valid: (x, z) => dryFlat(x, z) && outlineDn(t, x, z) < 1,
+      district: (x, z) => (Math.hypot(x - c[0], z - c[1]) < R * 0.38 + 30 * noise.fbm(x * 0.01, z * 0.01, 2) ? 'townCenter' : 'town'),
+      majors,
+      specials: townSpecials(rng, c, R),
+    });
+  }
+  if (islandIdx >= 0) {
+    const isl = sites[islandIdx];
+    const e: P2 = bridge ? [bridge.pts[bridge.pts.length - 1].x, bridge.pts[bridge.pts.length - 1].z] : [isl.x, isl.z];
+    const v = norm([isl.x - e[0], isl.z - e[1]]);
+    const R = isl.r;
+    const majors: { pts: P2[]; hw: number }[] = [{ pts: wander(rng, noise, e, v, R * 3, 35, 0.04), hw: 6 }];
+    majors.push(ring(noise, [isl.x, isl.z], R * 0.72, 0.06, 5));
+    majors.push(perimeter(isl, 1.22, 4.5));
+    cfgs.push({
+      site: islandIdx,
+      c: [isl.x, isl.z],
+      v,
+      R,
+      valid: (x, z) => h0(x, z) > 2.6 && map.water[sampleIndex(map, x, z)] === 0 && outlineDn(isl, x, z) < 1.3 && !nearBridge(x, z, 14),
+      district: () => 'island',
+      majors,
+      specials: islandSpecials(rng, [isl.x, isl.z], v, R),
+    });
+  }
+
+  // ---- 3. Networks, blocks and lots per site.
+  for (const cfg of cfgs) buildSite(cfg);
+
+  // ---- 3b. The port: quays built out into the water off the port district, with container yards,
+  // ship-to-shore cranes along the berth and ships alongside.
+  const cranes: Crane[] = [];
+  const ships: Ship[] = [];
+  {
+    const cfg = cfgs.find((c) => c.site === cityIdx);
+    if (cfg) {
+      const v = cfg.v;
+      const along: P2 = [v[1], -v[0]];
+      const piers: P2[] = [];
+      // First along the port district; failing that, any working stretch of the city's coast.
+      for (const strict of [true, false]) for (let u = -cfg.R * 1.6; u <= cfg.R * 1.6 && piers.length < (strict ? 2 : 1); u += 30) {
+        // March seaward from inland to the coast.
+        let coast: P2 | null = null;
+        for (let w = cfg.R * 0.8; w > -cfg.R * 1.2; w -= 6) {
+          const x = cfg.c[0] + along[0] * u + v[0] * w;
+          const z = cfg.c[1] + along[1] * u + v[1] * w;
+          if (h0(x, z) < 0) {
+            coast = [x + v[0] * 6, z + v[1] * 6];
+            break;
+          }
+        }
+        if (!coast) continue;
+        const inland: P2 = [coast[0] + v[0] * 60, coast[1] + v[1] * 60];
+        const d = cfg.district(inland[0], inland[1]);
+        if (strict ? d !== 'port' && d !== 'industrial' : d === 'cbd' || d === 'oldtown' || d === 'elite') continue;
+        if (!strict && piers.length) continue;
+        if (piers.some((p) => dist(p, coast!) < 280)) continue;
+        // The pier: 72 m wide, 25 m back onto land and ~200 m out over the water.
+        const L = 215;
+        const W = 72;
+        const n: P2 = [-v[0], -v[1]]; // seaward
+        const t: P2 = [n[1], -n[0]];
+        const o: P2 = [coast[0] - n[0] * 25 - t[0] * W / 2, coast[1] - n[1] * 25 - t[1] * W / 2];
+        const rect = rectAt(o, t, n, W, L);
+        let wet = 0;
+        let bad = false;
+        for (let a = 0.1; a < 1; a += 0.2) {
+          for (let c = 0.25; c < 1; c += 0.15) {
+            const x = o[0] + t[0] * W * a + n[0] * L * c;
+            const z = o[1] + t[1] * W * a + n[1] * L * c;
+            if (h0(x, z) < -1.5) wet++;
+            if (nearBridge(x, z, 60) || map.islands.some((i) => Math.hypot(i.x - x, i.z - z) < i.r * 1.4 + 60)) bad = true;
+          }
+        }
+        // Ships moored alongside need clear water too.
+        const side = rng.chance(0.5) ? 1 : -1;
+        for (let c = 0.3; c < 1; c += 0.2) {
+          const x = o[0] + t[0] * (W / 2 + side * (W / 2 + 22)) + n[0] * L * c;
+          const z = o[1] + t[1] * (W / 2 + side * (W / 2 + 22)) + n[1] * L * c;
+          if (h0(x, z) > -3) bad = true;
+        }
+        if (bad || wet < (strict ? 20 : 14)) continue;
+        piers.push(coast);
+        const top = 3.2;
+        const P = rect.slice() as P2[];
+        pads.push({ pts: polyArea(P) > 0 ? P : P.reverse(), top, bottom: -16, inner: '#a9a59c', street: false, district: 'port' });
+        blockList.push({ pts: P.slice(), district: 'port' });
+        // Container yard on the pier, its gate facing the land.
+        const lw = W - 8;
+        const ld = L - 6;
+        const lo: P2 = [o[0] + t[0] * 4 + n[0] * 2, o[1] + t[1] * 4 + n[1] * 2];
+        lots.push({ plan: { kind: 'port', w: lw, d: ld, label: piers.length === 1 ? 'Container Terminal' : undefined }, seed: nextSeed(), matrix: lotMatrix(lo, t, top - 0.01), district: 'port', site: cityIdx });
+        if (piers.length === 1) labels.push({ text: 'Container Terminal', sub: '', x: coast[0] + n[0] * L * 0.5, y: top + 60, z: coast[1] + n[1] * L * 0.5, kind: 'landmark' });
+        // Cranes along the berth edge, booms out over the ship.
+        const edgeOff = side > 0 ? W - 1 : 1;
+        const out: P2 = [t[0] * side, t[1] * side];
+        const craneColor = rng.pick(['#c0392b', '#1f6fb5', '#e0e0e0', '#d4a017']);
+        for (let c = 60; c < L - 20; c += 52) {
+          const x = o[0] + t[0] * edgeOff + n[0] * c;
+          const z = o[1] + t[1] * edgeOff + n[1] * c;
+          cranes.push({ x: x - out[0] * 0, z: z - out[1] * 0, y: top, rot: rotFromOut(out), color: craneColor });
+        }
+        // The ship, bow towards the open sea.
+        const len = Math.min(L * 0.85, 175);
+        const beam = 28;
+        const cx = o[0] + t[0] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[0] * (L * 0.55);
+        const cz = o[1] + t[1] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[1] * (L * 0.55);
+        ships.push({ x: cx, z: cz, rot: Math.atan2(n[0], n[1]), len, beam, seed: nextSeed() });
+        // Service road from the nearest junction to the gate.
+        const gate: P2 = [coast[0] - n[0] * 30, coast[1] - n[1] * 30];
+        let best: RoadNode | null = null;
+        let bd = Infinity;
+        for (const nd of nodes) {
+          const dd = Math.hypot(nd.x - gate[0], nd.z - gate[1]);
+          if (dd < bd) {
+            bd = dd;
+            best = nd;
+          }
+        }
+        if (best && bd < 500) roads.push({ ax: best.x, az: best.z, ay: best.y, bx: gate[0], bz: gate[1], by: top - 0.05, hw: 5, arterial: false });
+      }
+    }
+  }
+
+  function buildSite(cfg: SiteCfg): void {
+    // Main roads, cut to valid ground.
+    const majorRuns: Major[] = [];
+    for (const m of cfg.majors) for (const run of runsOf(m.pts, cfg.valid)) if (run.length >= 2 && runLen(run) > 60) majorRuns.push({ pts: run, hw: m.hw, belt: m.belt ?? 0, rail: m.rail });
+    if (!majorRuns.length) return;
+    const mg = new RoadGraph();
+    for (const m of majorRuns) mg.addPolyline(m.pts, m.hw, true, m.belt ?? 0, m.rail);
+    mg.build(9, 40);
+    mg.core();
+    const majorFaces = mg.faces().filter((f) => f.area > 2500);
+
+    // Areas between the main roads, each with its district and side-street orientation.
+    const areas = majorFaces.map((f) => {
+      const raw = f.nodes.map((n) => mg.nodes[n]);
+      const rawHw = f.edges.map((e) => mg.edges[e].hw + mg.edges[e].belt);
+      // Curving roads have a vertex every ~45 m: simplify to chords so frontages are long enough.
+      const simp = simplify(raw, 14, 6);
+      const pts = simp.pts;
+      const hws = simp.keep.map((k, i) => {
+        const next = simp.keep[(i + 1) % simp.keep.length];
+        let hw = 0;
+        for (let q = k; q !== next; q = (q + 1) % raw.length) hw = Math.max(hw, rawHw[q]);
+        return hw + 1.5; // chords cut inside the curve: keep clear of the real road
+      });
+      const c = centroid(pts);
+      // Longest edge -> grid orientation.
+      let best = 0;
+      let bl = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const l = dist(pts[i], pts[(i + 1) % pts.length]);
+        if (l > bl) {
+          bl = l;
+          best = i;
+        }
+      }
+      const a = pts[best];
+      const b = pts[(best + 1) % pts.length];
+      return { pts, raw, hws, c, ang: Math.atan2(b[1] - a[1], b[0] - a[0]), district: cfg.district(c[0], c[1]), area: polyArea(raw) };
+    });
+    // Named areas (sectors, quarters, housing schemes).
+    if (cfg.areaName) {
+      // One label per name, over the largest area that carries it.
+      const best = new Map<string, (typeof areas)[number]>();
+      areas.forEach((ar, i) => {
+        const nm = cfg.areaName!(ar, i);
+        if (nm && (!best.has(nm) || best.get(nm)!.area < ar.area)) best.set(nm, ar);
+      });
+      for (const [nm, ar] of best) labels.push({ text: nm, sub: '', x: ar.c[0], y: Math.max(0, hAt(ar.c[0], ar.c[1])) + 55, z: ar.c[1], kind: 'district' });
+    }
+
+    // Specials reserve ground along a main road, before any side street is drawn.
+    const reserved: Reserved[] = [];
+    for (const req of cfg.specials) {
+      let best: (Reserved & { score: number }) | null = null;
+      for (const ar of areas) {
+        const inner = inset(ar.pts, ar.hws.map((h) => h + SIDEWALK));
+        if (!inner) continue;
+        for (let i = 0; i < inner.length; i++) {
+          const a = inner[i];
+          const b = inner[(i + 1) % inner.length];
+          const L = dist(a, b);
+          const p = req.plan;
+          if (L < p.w + 6) continue;
+          const t = norm([b[0] - a[0], b[1] - a[1]]);
+          const nrm: P2 = [-t[1], t[0]];
+          for (let k = 0; k < 4; k++) {
+            const s = 3 + (L - p.w - 6) * (k / 3);
+            const o: P2 = [a[0] + t[0] * s, a[1] + t[1] * s];
+            const rect = rectAt(o, t, nrm, p.w, p.d);
+            if (!rect.every(([x, z]) => inPoly(x, z, inner) && cfg.valid(x, z))) continue;
+            if (reserved.some((r) => quadsOverlap(r.rect, grow(rect, 20)))) continue;
+            const cx = (rect[0][0] + rect[2][0]) / 2;
+            const cz = (rect[0][1] + rect[2][1]) / 2;
+            const d = cfg.district(cx, cz);
+            const sc = req.score(cx, cz, d);
+            if (sc > -Infinity && (!best || sc > best.score)) best = { rect, o, t, n: nrm, plan: p, district: d, score: sc };
+          }
+        }
+      }
+      if (best) reserved.push(best);
+    }
+
+    // Side streets: a grid per area, turned to its longest main road, clipped to the area and round
+    // the reserved ground.
+    const g = new RoadGraph();
+    for (const m of majorRuns) g.addPolyline(m.pts, m.hw, true, m.belt ?? 0, m.rail);
+    const railRuns = majorRuns.filter((m) => m.rail).map((m) => m.pts);
+    for (const ar of areas) {
+      const spec = cfg.side?.(ar, rng) ?? null;
+      const [sa, sb] = spec ? [spec.stepA, spec.stepB] : SPACING[ar.district];
+      const hw = spec ? spec.hw : STREET_HW[ar.district];
+      const irregular = spec ? spec.irregular : ar.district === 'oldtown';
+      const rot = ar.district === 'cbd' || ar.district === 'industrial' ? 0 : rng.range(-0.08, 0.08);
+      const ang = spec ? Math.atan2(spec.dir[1], spec.dir[0]) : ar.ang + rot;
+      const ux: P2 = [Math.cos(ang), Math.sin(ang)];
+      const vx: P2 = [-ux[1], ux[0]];
+      const ext = Math.max(...ar.raw.map((p) => dist(p, ar.c))) + 10;
+      // Lattice origin: the plan's (so blocks line up across avenues) or the area's centre.
+      const org: P2 = spec ? spec.origin : ar.c;
+      const cu = (ar.c[0] - org[0]) * ux[0] + (ar.c[1] - org[1]) * ux[1];
+      const cv = (ar.c[0] - org[0]) * vx[0] + (ar.c[1] - org[1]) * vx[1];
+      // Lines across the long direction (every sa) and along it (every sb).
+      for (const [dir, perp, step, centre, off] of [[vx, ux, sa, cu, spec?.offA], [ux, vx, sb, cv, spec?.offB]] as [P2, P2, number, number, number | undefined][]) {
+        const k0 = Math.floor((centre - ext) / step);
+        const off0 = off ?? rng.range(0.3, 0.7) * step;
+        for (let s = k0 * step + off0 - centre; s < ext; s += step * (irregular ? rng.range(0.75, 1.25) : spec ? 1 : rng.range(0.94, 1.06))) {
+          if (s < -ext) continue;
+          if (spec?.skipEvery && Math.round((s + centre - off0) / step) % spec.skipEvery === 0) continue;
+          let d = dir;
+          if (irregular) {
+            const j = rng.range(-0.16, 0.16);
+            d = [dir[0] * Math.cos(j) - dir[1] * Math.sin(j), dir[0] * Math.sin(j) + dir[1] * Math.cos(j)];
+          }
+          const o: P2 = [ar.c[0] + perp[0] * s, ar.c[1] + perp[1] * s];
+          if (spec && !irregular) d = dir;
+          const a: P2 = [o[0] - d[0] * ext, o[1] - d[1] * ext];
+          const b: P2 = [o[0] + d[0] * ext, o[1] + d[1] * ext];
+          // Clip to the true outline (not the chords) so side streets meet the main roads.
+          for (const [p, q] of clipToPoly(a, b, ar.raw)) {
+            for (const piece of subtractRects(p, q, reserved.map((r) => grow(r.rect, hw + SIDEWALK + 1)))) {
+              for (const run of runsOf(piece, cfg.valid)) {
+                if (runLen(run) <= 25) continue;
+                // A side street hugging a main road (nearly parallel, close) would only cut a sliver.
+                const m = lerp(run[0], run[run.length - 1], 0.5);
+                const e = nearestEdge(m, ar.raw);
+                const pa = Math.atan2(run[run.length - 1][1] - run[0][1], run[run.length - 1][0] - run[0][0]);
+                let da = Math.abs(((pa - e.ang) % Math.PI + Math.PI) % Math.PI);
+                da = Math.min(da, Math.PI - da);
+                if (da < 0.45 && e.dist < step * 0.55) continue;
+                for (const piece of splitAtRail(run, railRuns, rng)) g.addPolyline(piece, hw, false);
+              }
+            }
+          }
+        }
+      }
+    }
+    g.build(7, 24);
+    // Dead ends would trace spikes into the block outlines: keep only streets that close loops.
+    g.core();
+
+    // Blocks: the faces, inset to the curb line.
+    const faces = g.faces();
+    const keptEdges = new Set<number>();
+    const blocks: { curb: P2[]; zone: P2[] | null; district: District; nodes: number[]; hws: number[]; rails: boolean[]; beltOuter: P2[] | null }[] = [];
+    for (const f of faces) {
+      if (f.area < 150 || f.area > 400000) continue;
+      const raw = f.nodes.map((n) => g.nodes[n]);
+      const c = centroid(raw);
+      const okPts = raw.filter(([x, z]) => cfg.valid(x, z)).length;
+      if (!cfg.valid(c[0], c[1]) || okPts < raw.length * 0.75) continue;
+      const simp = simplify(raw, 8, 4);
+      // Per simplified edge: the widest road it spans.
+      const hws: number[] = [];
+      const belts: number[] = [];
+      const rails: boolean[] = [];
+      simp.keep.forEach((k, i) => {
+        const next = simp.keep[(i + 1) % simp.keep.length];
+        let hw = 0;
+        let belt = 0;
+        let railLen = 0;
+        let len = 0;
+        for (let q = k; q !== next; q = (q + 1) % raw.length) {
+          const e = g.edges[f.edges[q]];
+          hw = Math.max(hw, e.hw);
+          belt = Math.max(belt, e.belt);
+          const l = dist(g.nodes[e.a], g.nodes[e.b]);
+          len += l;
+          if (e.rail) railLen += l;
+        }
+        hws.push(hw);
+        belts.push(belt);
+        rails.push(railLen > len * 0.5);
+      });
+      const hasBelt = belts.some((b) => b > 0);
+      let curb = inset(simp.pts, hws.map((h, i) => h + belts[i])) ?? inset(simp.pts, Math.max(...hws) + Math.max(...belts));
+      if (!curb || polyArea(curb) < 100) continue;
+      if (cfg.chamfer) curb = chamferPoly(curb, cfg.chamfer);
+      const zone = inset(curb, SIDEWALK);
+      for (const e of f.edges) keptEdges.add(e);
+      const beltOuter = hasBelt ? inset(simp.pts, hws) : null;
+      blocks.push({ curb, zone, district: cfg.district(c[0], c[1]), nodes: f.nodes, hws, rails, beltOuter });
+    }
+
+    // Roads that border a kept block, with heights; junction discs.
+    const nodeY = new Map<number, number>();
+    const yOf = (n: number) => {
+      let y = nodeY.get(n);
+      if (y === undefined) {
+        const [x, z] = g.nodes[n];
+        y = Math.max(1.6, hAt(x, z));
+        if (bridge && Math.hypot(x - bridge.pts[0].x, z - bridge.pts[0].z) < 12) y = bridge.pts[0].y;
+        const e = bridge?.pts[bridge.pts.length - 1];
+        if (e && Math.hypot(x - e.x, z - e.z) < 12) y = e.y;
+        nodeY.set(n, y);
+      }
+      return y;
+    };
+    const nodeR = new Map<number, number>();
+    g.edges.forEach((e, i) => e.rail && keptEdges.add(i));
+    // Per node: road (non-rail) disc radius and whether a railway passes.
+    const roadR = new Map<number, number>();
+    const railAt = new Set<number>();
+    for (const ei of keptEdges) {
+      const e = g.edges[ei];
+      for (const n of [e.a, e.b]) {
+        if (e.rail) railAt.add(n);
+        else roadR.set(n, Math.max(roadR.get(n) ?? 0, e.hw));
+      }
+    }
+    for (const ei of keptEdges) {
+      const e = g.edges[ei];
+      const [a, b] = [g.nodes[e.a], g.nodes[e.b]];
+      const r: Road = { ax: a[0], az: a[1], ay: yOf(e.a), bx: b[0], bz: b[1], by: yOf(e.b), hw: e.hw, arterial: !e.rail && e.major && e.hw >= 6 };
+      if (e.rail) {
+        r.rail = true;
+        if (roadR.has(e.a)) r.crossA = roadR.get(e.a)! + 0.6;
+        if (roadR.has(e.b)) r.crossB = roadR.get(e.b)! + 0.6;
+      }
+      roads.push(r);
+      nodeR.set(e.a, Math.max(nodeR.get(e.a) ?? 0, e.hw));
+      nodeR.set(e.b, Math.max(nodeR.get(e.b) ?? 0, e.hw));
+    }
+    for (const [n, r] of nodeR) {
+      const node: RoadNode = { x: g.nodes[n][0], z: g.nodes[n][1], y: yOf(n), r: (roadR.get(n) ?? r) + 0.6 };
+      if (railAt.has(n)) node.rail = roadR.has(n) ? 'crossing' : 'only';
+      nodes.push(node);
+    }
+    // Where the city's railway begins and ends (for the regional line and the trains).
+    if (cfg.site === cityIdx && railCity.length > 1) {
+      const rn = [...railAt];
+      if (rn.length) {
+        const s0 = railCity[0];
+        const dir = norm([railCity[railCity.length - 1][0] - s0[0], railCity[railCity.length - 1][1] - s0[1]]);
+        const along = (n: number) => (g.nodes[n][0] - s0[0]) * dir[0] + (g.nodes[n][1] - s0[1]) * dir[1];
+        rn.sort((p, q) => along(p) - along(q));
+        const pt = (n: number) => ({ x: g.nodes[n][0], z: g.nodes[n][1], y: yOf(n) });
+        railEnds = { a: pt(rn[0]), b: pt(rn[rn.length - 1]) };
+      }
+    }
+
+    // Pads and lots.
+    const builtSpecials = new Set<Reserved>();
+    for (const blk of blocks) {
+      let top = -Infinity;
+      let low = Infinity;
+      for (const n of blk.nodes) {
+        top = Math.max(top, yOf(n));
+        low = Math.min(low, yOf(n));
+      }
+      top += 0.15;
+      const pocket = polyArea(blk.curb) < 1100;
+      const paved = !pocket && ['cbd', 'inner', 'industrial', 'port', 'townCenter', 'oldtown', 'markaz'].includes(blk.district);
+      // Green belt between the avenue and the block (Islamabad's sector belts, the old city's garden ring).
+      if (blk.beltOuter) {
+        pads.push({ pts: blk.beltOuter, top: top - 0.08, bottom: low - 1.5, inner: '#7aa653', street: false });
+        beltTrees(blk.beltOuter, blk.curb, top - 0.08);
+      }
+      pads.push({ pts: blk.curb, top, bottom: low - 1.5, inner: paved ? '#b4afa3' : '#86a862', street: true, district: blk.district, hws: blk.curb.length === blk.hws.length ? blk.hws : undefined, rails: blk.curb.length === blk.rails.length ? blk.rails : undefined });
+      blockList.push({ pts: blk.curb, district: pocket ? 'rural' : blk.district });
+      if (!blk.zone) {
+        // Too thin for lots (wedges where avenues meet): a green strip with trees.
+        pads[pads.length - 1].inner = '#7fa55a';
+        const z = inset(blk.curb, 1.5);
+        if (z) groveTrees(z, [], top - 0.01, 0.8);
+        continue;
+      }
+      const y = top - 0.01;
+      if (pocket) {
+        groveTrees(blk.zone, [], y);
+        continue;
+      }
+      const placed: Rect4[] = [];
+      // Reserved specials inside this block first.
+      for (const r of reserved) {
+        const c = centroidR(r.rect);
+        if (!inPoly(c[0], c[1], blk.zone)) continue;
+        builtSpecials.add(r);
+        placed.push(r.rect);
+        lots.push({ plan: r.plan, seed: nextSeed(), matrix: lotMatrix(r.o, r.t, y), district: r.district, site: cfg.site });
+        if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: y + 35, z: c[1], kind: 'landmark' });
+      }
+      packBlock(blk.zone, blk.district, y, placed, cfg.site, blk.zone.length === blk.hws.length ? blk.hws : undefined, blk.zone.length === blk.rails.length ? blk.rails : undefined);
+      // Leftover corners of residential blocks become little groves.
+      // Blocks that stay mostly empty (sharp wedges where avenues meet) become green squares; other
+      // leftover ground gets groves (residential) or a sprinkling of plaza trees (paved districts).
+      const covered = placed.reduce((sum, r) => sum + Math.abs(polyArea(r as unknown as P2[])), 0) / Math.max(1, polyArea(blk.zone));
+      const square = covered < 0.3;
+      if (square) pads[pads.length - 1].inner = '#7fa55a';
+      groveTrees(blk.zone, placed, y, square ? 0.7 : paved ? 0.25 : 0.65);
+    }
+    for (const r of reserved) if (!builtSpecials.has(r)) standaloneSpecial(r, cfg.site);
+  }
+
+  function placeAirport(): Airport | null {
+    const site = map.sites.find((st) => st.kind === 'airport');
+    if (!site?.runway) return null;
+    const { a, len, q0: rq0, q1: rq1 } = site.runway;
+    const qd0: P2 = [-a[1], a[0]];
+    const mid = (rq0 + rq1) / 2;
+    const c: P2 = [site.x - qd0[0] * mid, site.z - qd0[1] * mid];
+    const half = len / 2 + 60;
+    const q0 = rq0;
+    const q1 = rq1;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let si = -half; si <= half; si += 50) {
+      for (let qi = q0; qi <= q1; qi += 40) {
+        const h = h0(c[0] + a[0] * si + qd0[0] * qi, c[1] + a[1] * si + qd0[1] * qi);
+        lo = Math.min(lo, h);
+        hi = Math.max(hi, h);
+      }
+    }
+    const best = { y: Math.max(2.5, (lo + hi) / 2) };
+    const y = best.y + 0.3;
+    const qd: P2 = [-a[1], a[0]];
+    const P = (si: number, qi: number): P2 => [c[0] + a[0] * si + qd[0] * qi, c[1] + a[1] * si + qd[1] * qi];
+    // Flatten the airfield (cut and fill), easing back into the land over 90 m.
+    const corners = [P(-half, q0), P(half, q0), P(half, q1), P(-half, q1)];
+    const field = polyArea(corners) > 0 ? corners : corners.slice().reverse();
+    const ctr = centroid(field);
+    forDisc(map, ctr[0], ctr[1], Math.hypot(half, (q1 - q0) / 2) + 100, (k, x, z) => {
+      if (inPoly(x, z, field)) map.heights[k] = y - 0.25;
+      else {
+        const d = distToPoly(x, z, field);
+        if (d < 90) map.heights[k] = map.heights[k] + (y - 0.25 - map.heights[k]) * smoothstep(90, 0, d);
+      }
+    });
+    pads.push({ pts: field, top: y, bottom: y - 3, inner: '#8fb35e', street: false });
+    blockList.push({ pts: field.slice(), district: 'rural' });
+    // Approach-light heights beyond each runway end.
+    const approach: [number, number][] = [];
+    for (const end of [-1, 1]) for (let d = 60; d <= 300; d += 60) {
+      const [x, z] = P(end * (len / 2 + d), 0);
+      approach.push([end * (len / 2 + d), Math.max(0, heightAt(map, x, z))]);
+    }
+    // Access road: from the terminal's kerb to the nearest junction.
+    const kerb = P(0, AIRPORT.parkQ1 + 6);
+    let bestN: RoadNode | null = null;
+    let bd = Infinity;
+    for (const n of nodes) {
+      const d = Math.hypot(n.x - kerb[0], n.z - kerb[1]);
+      if (d < bd) {
+        bd = d;
+        bestN = n;
+      }
+    }
+    if (bestN && bd < 2600) {
+      // A long road follows the ground in segments, then gets graded to it.
+      const steps = Math.max(1, Math.round(bd / 60));
+      let prev: { x: number; z: number; y: number } = { x: kerb[0], z: kerb[1], y };
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps;
+        const x = kerb[0] + (bestN.x - kerb[0]) * t;
+        const z = kerb[1] + (bestN.z - kerb[1]) * t;
+        const yy = k === steps ? bestN.y : Math.max(1.8, heightAt(map, x, z));
+        roads.push({ ax: prev.x, az: prev.z, ay: prev.y, bx: x, bz: z, by: yy, hw: 5.5, arterial: true });
+        gradeAlong(map, segPts(roads[roads.length - 1]), 11, false);
+        prev = { x, z, y: yy };
+      }
+    }
+    const lc = P(0, AIRPORT.termQ1);
+    labels.push({ text: 'International Airport', sub: '', x: lc[0], y: y + 60, z: lc[1], kind: 'landmark' });
+    return { c, a, y, len, approach, seed: nextSeed() };
+  }
+
+  /** A landmark whose block couldn't be built still gets built: on its own pad, sidewalk included. */
+  function standaloneSpecial(r: Reserved, site: number): void {
+    const ring = grow(r.rect, SIDEWALK) as unknown as P2[];
+    let top = -Infinity;
+    let low = Infinity;
+    for (const [x, z] of ring) {
+      top = Math.max(top, hAt(x, z));
+      low = Math.min(low, hAt(x, z));
+    }
+    top += 0.15;
+    pads.push({ pts: ring.slice(), top, bottom: low - 1.5, inner: '#b4afa3', street: true });
+    blockList.push({ pts: ring.slice(), district: r.district });
+    lots.push({ plan: r.plan, seed: nextSeed(), matrix: lotMatrix(r.o, r.t, top - 0.01), district: r.district, site });
+    const c = centroidR(r.rect);
+    if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: top + 35, z: c[1], kind: 'landmark' });
+  }
+
+  /** Pack lots along every edge of zone polygon A (CCW), longest edges first. */
+  function packBlock(A: P2[], district: District, y: number, placed: Rect4[], site: number, hws?: number[], rails?: boolean[]): void {
+    const n = A.length;
+    const area = polyArea(A);
+    const order = A.map((_, i) => i).sort((a, b) => dist(A[(b + 1) % n], A[b]) - dist(A[(a + 1) % n], A[a]));
+    const longest = dist(A[(order[0] + 1) % n], A[order[0]]);
+    // Rough thickness of the block: lots on opposite sides should share it.
+    const thick = area / Math.max(1, longest);
+    const primary = rng.weighted(DISTRICT_MIX[district]);
+    const primaryDepth = SIZE[primary.split(':')[0]]?.[2] ?? 0;
+    // Pass 1 lays lots at their natural widths; pass 2 squeezes narrow ones into the gaps that are left
+    // (acute corners where avenues meet, the ends of short edges).
+    for (const narrow of [false, true]) for (const i of order) {
+      const a = A[i];
+      const b = A[(i + 1) % n];
+      const L = dist(a, b);
+      if (L < 12 || rails?.[i]) continue;
+      const t = norm([b[0] - a[0], b[1] - a[1]]);
+      const nrm: P2 = [-t[1], t[0]];
+      let s = 0.5;
+      let fails = 0;
+      while (s < L - 10 && fails < (narrow ? 40 : 12)) {
+        // Two rows back to back share the block's thickness; deep kinds may take more of it.
+        const cap = Math.min(thick, Math.max(thick * 0.5 + 4, primaryDepth));
+        // Lots on a main road in residential districts are the high street: shops and mid-rises.
+        const corridor = !!hws && hws[i] >= 6.4 && CORRIDOR_DISTRICTS.has(district);
+        const p = pickPlan(rng, district, primary, Math.min(cap, 90), corridor);
+        if (!p) {
+          fails++;
+          s += 4;
+          continue;
+        }
+        let w = Math.min(narrow ? minWidth(p) * 1.05 : p.w, L - s - 0.5);
+        if (w < minWidth(p) * 0.9) {
+          fails++;
+          s += 3;
+          continue;
+        }
+        // Use the rest of a short remainder rather than leaving a sliver.
+        if (L - s - w < minWidth(p) * 0.6) w = L - s - 0.5;
+        let fitted = 0;
+        // Tall buildings need their full minimum depth (towers break on shallow lots); others may squeeze.
+        const dFloor = p.kind === 'tower' || p.kind === 'apartment' || p.kind === 'hotel' ? minDepth(p) : minDepth(p) * 0.85;
+        for (let d = p.d; d >= dFloor; d -= 2) {
+          const o: P2 = [a[0] + t[0] * s, a[1] + t[1] * s];
+          const rect = rectAt(o, t, nrm, w, d);
+          const probe = rectAt([o[0] + t[0] * 0.3 + nrm[0] * 0.3, o[1] + t[1] * 0.3 + nrm[1] * 0.3], t, nrm, w - 0.6, d - 0.6);
+          if (!probe.every(([x, z]) => inPoly(x, z, A))) continue;
+          if (placed.some((r) => quadsOverlap(r, rect, 0.4))) continue;
+          fitted = d;
+          placed.push(rect);
+          lots.push({ plan: { ...p, w, d }, seed: nextSeed(), matrix: lotMatrix(o, t, y), district, site });
+          break;
+        }
+        if (fitted) {
+          s += w;
+          fails = 0;
+        } else {
+          s += narrow ? 2 : 3;
+          fails++;
+        }
+      }
+    }
+  }
+
+  /** Trees along a green belt: between the outer outline and the block's curb. */
+  function beltTrees(outer: P2[], curb: P2[], y: number): void {
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i];
+      const b = outer[(i + 1) % outer.length];
+      const L = dist(a, b);
+      const t = norm([b[0] - a[0], b[1] - a[1]]);
+      const n: P2 = [-t[1], t[0]];
+      for (let s = 6; s < L - 6; s += 11) {
+        for (const d of [5, 12]) {
+          const x = a[0] + t[0] * s + n[0] * d + rng.range(-2, 2);
+          const z = a[1] + t[1] * s + n[1] * d + rng.range(-2, 2);
+          if (inPoly(x, z, outer) && !inPoly(x, z, curb) && rng.chance(0.8)) extraTrees.push(x, y, z, 0.8 + rng.range(0, 0.5), rng.chance(0.25) ? 1 : 0);
+        }
+      }
+    }
+  }
+
+  function groveTrees(A: P2[], placed: Rect4[], y: number, density = 0.65): void {
+    const xs = A.map((p) => p[0]);
+    const zs = A.map((p) => p[1]);
+    const x0 = Math.min(...xs);
+    const x1 = Math.max(...xs);
+    const z0 = Math.min(...zs);
+    const z1 = Math.max(...zs);
+    for (let x = x0 + 4; x < x1; x += 9) {
+      for (let z = z0 + 4; z < z1; z += 9) {
+        const px = x + rng.range(-3, 3);
+        const pz = z + rng.range(-3, 3);
+        if (!inPoly(px, pz, A) || !rng.chance(density)) continue;
+        const probe = rectAt([px - 2, pz - 2], [1, 0], [0, 1], 4, 4);
+        if (placed.some((r) => quadsOverlap(r, probe, 0))) continue;
+        extraTrees.push(px, y, pz, 0.7 + rng.range(0, 0.5), rng.chance(0.2) ? 1 : 0);
+      }
+    }
+  }
+
+  // ---- 4. Highways: trim them to the edge of the built-up area and join them to the nearest junction.
+  const built = (x: number, z: number) => pads.some((p) => inPolyGrow(x, z, p.pts, 14)) || nodes.some((n) => Math.hypot(n.x - x, n.z - z) < 14);
+  for (const l of map.links) {
+    if (l.kind !== 'highway') continue;
+    let pts = l.pts;
+    while (pts.length > 2 && built(pts[0].x, pts[0].z)) pts = pts.slice(1);
+    while (pts.length > 2 && built(pts[pts.length - 1].x, pts[pts.length - 1].z)) pts = pts.slice(0, -1);
+    const join = (p: LinkPoint): LinkPoint[] => {
+      let best: RoadNode | null = null;
+      let bd = Infinity;
+      for (const n of nodes) {
+        const d = Math.hypot(n.x - p.x, n.z - p.z);
+        if (d < bd) {
+          bd = d;
+          best = n;
+        }
+      }
+      if (!best || bd > 500) return [];
+      const out: LinkPoint[] = [];
+      const steps = Math.max(1, Math.round(bd / 6));
+      for (let q = 0; q < steps; q++) {
+        const t = q / steps;
+        out.push({ x: best.x + (p.x - best.x) * t, z: best.z + (p.z - best.z) * t, y: 0 });
+      }
+      return out;
+    };
+    pts = [...join(pts[0]), ...pts, ...join(pts[pts.length - 1]).reverse()];
+    const gr = pts.map((p) => hAt(p.x, p.z));
+    const ys = pts.map((_, q) => {
+      let s = 0;
+      let n = 0;
+      for (let w = Math.max(0, q - 10); w <= Math.min(gr.length - 1, q + 10); w++) {
+        s += gr[w];
+        n++;
+      }
+      return Math.max(1.8, s / n);
+    });
+    const nearNode = (p: LinkPoint) => nodes.find((n) => Math.hypot(n.x - p.x, n.z - p.z) < 1);
+    const n0 = nearNode(pts[0]);
+    const n1 = nearNode(pts[pts.length - 1]);
+    for (let q = 0; q < pts.length; q++) {
+      let y = ys[q];
+      if (n0) y += (n0.y - ys[0]) * Math.max(0, 1 - q / 12);
+      if (n1) y += (n1.y - ys[pts.length - 1]) * Math.max(0, 1 - (pts.length - 1 - q) / 12);
+      pts[q] = { x: pts[q].x, z: pts[q].z, y };
+    }
+    l.pts = pts;
+    gradeAlong(map, pts, l.width);
+  }
+
+  // ---- 4b. The airport: flat open land outside the built-up areas, approaches clear.
+  const airport = placeAirport();
+
+  // ---- 4c. The railway out of the city: past each town's new station and off the map.
+  const railway = railEnds ? routeRailway(map, rng, railEnds, railCity, bridge ?? null, labels, roads, nodes) : null;
+
+  // ---- 5. Outskirts: the power station beyond the city, farmsteads round the fields.
+  placeOutskirts(map, rng, city, lots, pads, roads, nodes, labels, nextSeed, h0, dryFlat);
+
+  // ---- 6. Ground under everything built (hidden just below), trees cleared.
+  for (const p of pads) {
+    const c = centroid(p.pts);
+    const r = Math.max(...p.pts.map((q) => dist(q, c)));
+    forDisc(map, c[0], c[1], r + 2, (k, x, z) => {
+      if (inPoly(x, z, p.pts)) map.heights[k] = Math.min(map.heights[k], p.bottom + 1);
+    });
+  }
+  for (const r of roads) gradeAlong(map, segPts(r), r.hw * 2, true);
+  for (const n of nodes) forDisc(map, n.x, n.z, n.r + 1, (k) => (map.heights[k] = Math.min(map.heights[k], n.y - 0.3)));
+  clearTrees(map, pads, roads);
+
+  for (const s of sites) {
+    if (s.kind === 'farm' || s.kind === 'airport') continue;
+    labels.push({ text: s.name, sub: s.kind === 'city' ? 'City' : s.kind === 'town' ? 'Town' : 'Island district', x: s.x, y: Math.max(0, hAt(s.x, s.z)) + 160, z: s.z, kind: 'site' });
+  }
+  return { plan: planInfo, blocks: blockList, port: { cranes, ships }, airport, railway, lots, roads, nodes, pads, labels, trees: extraTrees, ms: performance.now() - t0 };
+}
+
+// ---------------------------------------------------------------- road shapes
+
+
+
+
+
+/** Split a polyline into runs whose points (sampled every 8 m) are all valid. */
+function runsOf(pts: P2[], valid: (x: number, z: number) => boolean): P2[][] {
+  const out: P2[][] = [];
+  let cur: P2[] = [];
+  let lastValid: P2 | null = null;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const n = Math.max(1, Math.ceil(dist(a, b) / 8));
+    for (let k = i === 0 ? 0 : 1; k <= n; k++) {
+      const p: P2 = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n];
+      if (valid(p[0], p[1])) {
+        // Keep the polyline's own vertices, plus the first point of a run.
+        if (!cur.length || k === n) cur.push(p);
+        lastValid = p;
+      } else {
+        // End the run at its last valid sample.
+        if (lastValid && cur.length && cur[cur.length - 1] !== lastValid) cur.push(lastValid);
+        if (cur.length >= 2) out.push(cur);
+        cur = [];
+        lastValid = null;
+      }
+    }
+  }
+  if (cur.length >= 2) out.push(cur);
+  return out;
+}
+
+/** Distance to, and direction of, the polygon edge nearest to p. */
+function nearestEdge(p: P2, poly: P2[]): { dist: number; ang: number } {
+  let best = { dist: Infinity, ang: 0 };
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+    const d = Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t);
+    if (d < best.dist) best = { dist: d, ang: Math.atan2(dz, dx) };
+  }
+  return best;
+}
+
+function runLen(p: P2[]): number {
+  let s = 0;
+  for (let i = 0; i + 1 < p.length; i++) s += dist(p[i], p[i + 1]);
+  return s;
+}
+
+/** Pieces of segment pq outside all the given convex quads. */
+function subtractRects(p: P2, q: P2, rects: Rect4[]): P2[][] {
+  let pieces: [P2, P2][] = [[p, q]];
+  for (const r of rects) {
+    const next: [P2, P2][] = [];
+    for (const [a, b] of pieces) {
+      const inside = clipToPoly(a, b, r as unknown as P2[]);
+      if (!inside.length) {
+        next.push([a, b]);
+        continue;
+      }
+      // Complement of the inside pieces along ab.
+      const L = dist(a, b);
+      const ts = inside.map(([s, e]) => [dist(a, s) / L, dist(a, e) / L].sort((x, y) => x - y)).sort((x, y) => x[0] - y[0]);
+      let t = 0;
+      for (const [s, e] of ts) {
+        if (s - t > 1e-3) next.push([lerp(a, b, t), lerp(a, b, s)]);
+        t = Math.max(t, e);
+      }
+      if (1 - t > 1e-3) next.push([lerp(a, b, t), b]);
+    }
+    pieces = next;
+  }
+  return pieces.filter(([a, b]) => dist(a, b) > 20).map(([a, b]) => [a, b]);
+}
+
+// ---------------------------------------------------------------- specials
+
+function citySpecials(rng: RNG, c: P2, v: P2, along: P2, R: number, indSign: number, bias: CityPlan['landmarkBias'], rail: P2[] = []): SpecialReq[] {
+  const out: SpecialReq[] = [];
+  const at = (u: number, w: number): P2 => [c[0] + along[0] * u + v[0] * w, c[1] + along[1] * u + v[1] * w];
+  const near = (p: P2, k = 1) => (x: number, z: number) => -Math.hypot(x - p[0], z - p[1]) * k;
+  const pref = (want: District[]) => (_x: number, _z: number, d: District) => (want.includes(d) ? 0 : -500);
+  const notInd = (_x: number, _z: number, d: District) => (d === 'industrial' ? -Infinity : 0);
+  const all = (...fs: SpecialReq['score'][]) => (x: number, z: number, d: District) => fs.reduce((s, f) => s + f(x, z, d), 0);
+  const civic = (form: CivicForm, label: string | undefined, score: SpecialReq['score'], extra: Partial<LotPlan> = {}) => {
+    const r = CIVIC_LOTS[form];
+    out.push({ plan: { kind: 'civic', civic: form, w: (r[0] + r[1]) / 2, d: (r[2] + r[3]) / 2, label, ...extra }, score });
+  };
+  const worship = (st: WorshipStyle, label: string, score: SpecialReq['score']) => {
+    const r = WORSHIP_STYLES[st].lot;
+    out.push({ plan: { kind: 'worship', worship: st, w: (r[0] + r[1]) / 2, d: (r[2] + r[3]) / 2, label }, score });
+  };
+  const hotel = (st: HotelStyle, label: string, score: SpecialReq['score']) => {
+    const r = HOTEL_LOTS[st];
+    out.push({ plan: { kind: 'hotel', hotel: st, w: (r[0] + r[1]) / 2, d: (r[2] + r[3]) / 2, label }, score });
+  };
+  const landing = at(0, -R * 0.3);
+  // The central station sits on the railway, a little inland of the waterfront.
+  const railD = (x: number, z: number) => {
+    let d = Infinity;
+    for (let i = 0; i + 1 < rail.length; i++) d = Math.min(d, distSeg([x, z], rail[i], rail[i + 1]));
+    return d;
+  };
+  const stationAt = rail.length > 3 ? rail[Math.min(rail.length - 1, 6)] : landing;
+  civic('trainStation', 'Central Station', all((x, z) => -railD(x, z) * 6, near(stationAt, 0.5), notInd));
+  hotel(rng.pick<HotelStyle>(['sail', 'skypark', 'archTwin']), 'Landmark Hotel', all(near(at(rng.range(-0.3, 0.3) * R, -R * 0.22), 1), notInd));
+  hotel(rng.pick<HotelStyle>(['pyramid', 'cylinders', 'terraced']), 'Grand Hotel', all(pref(['cbd', 'inner']), near(at(rng.range(-0.3, 0.3) * R, R * 0.05)), notInd));
+  const B = (p: P2) => at(p[0] * R, p[1] * R);
+  worship(rng.pick<WorshipStyle>(['mughal', 'ottoman', 'modernMosque']), 'Grand Mosque', all(near(B(bias.mosque), 0.6), notInd));
+  civic('stadium', 'Stadium', all(pref(['midres', 'suburb', 'elite']), near(B(bias.stadium), 0.3), notInd), { form: rng.pick(['classic', 'bowl', 'round', 'horseshoe', 'oculus', 'domed', 'athletics', 'cricket']) });
+  civic('university', 'University', all(pref(['suburb', 'midres', 'elite']), near(B(bias.university), 0.3), notInd));
+  civic('hospital', 'General Hospital', all(pref(['inner', 'midres']), near(B(bias.hospital), 0.4), notInd));
+  civic('park', 'Central Park', all(pref(['inner', 'midres']), near(at(0, R * 0.3), 0.6), notInd));
+  civic('highSchool', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-0.7, 0.7) * R, R * 0.6), 0.2), notInd));
+  civic('highSchool', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-0.7, 0.7) * R, R * 0.9), 0.2), notInd));
+  civic('zoo', 'Zoo', all(pref(['suburb']), near(at(rng.range(-0.7, 0.7) * R, R * 0.9), 0.2), notInd));
+  civic('wasteYard', undefined, (x, z, d) => (d === 'industrial' ? 0 : -Infinity));
+  civic('busStand', 'Bus Terminal', all(pref(['inner', 'midres']), near(at(indSign * R * 0.3, R * 0.25), 0.3), notInd));
+  for (let k = 0; k < 6; k++) civic('primarySchool', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.2, 1.1) * R), 0.15), notInd));
+  for (let k = 0; k < 3; k++) civic('park', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.3, 1.1) * R), 0.15), notInd));
+  worship(rng.pick<WorshipStyle>(['gothic', 'dravidian', 'gurdwara', 'orthodox', 'stupa']), rng.pick(['Cathedral', 'Temple', 'Gurdwara', 'Old Church', 'Monastery']), all(pref(['inner', 'midres']), near(at(rng.range(-0.6, 0.6) * R, R * 0.5), 0.2), notInd));
+  return out;
+}
+
+function townSpecials(rng: RNG, c: P2, R: number): SpecialReq[] {
+  const near = (r0: number, k = 0.5) => (x: number, z: number) => -Math.abs(Math.hypot(x - c[0], z - c[1]) - r0) * k;
+  const plan = (form: CivicForm, label?: string): LotPlan => {
+    const r = CIVIC_LOTS[form];
+    return { kind: 'civic', civic: form, w: (r[0] + r[1]) / 2, d: (r[2] + r[3]) / 2, label };
+  };
+  const ws = rng.pick<WorshipStyle>(['localMosque', 'colonial', 'nagara', 'localMosque']);
+  const wr = WORSHIP_STYLES[ws].lot;
+  return [
+    { plan: { kind: 'worship', worship: ws, w: wr[1], d: wr[3], label: 'Jamia Masjid' }, score: near(0, 1) },
+    { plan: plan('primarySchool'), score: near(R * 0.45) },
+    { plan: plan('park'), score: near(R * 0.5) },
+    { plan: plan('clinic'), score: near(R * 0.25) },
+    { plan: plan('highSchool'), score: near(R * 0.75, 0.3) },
+    { plan: { kind: 'retail', form: 'gasStation', w: 40, d: 36 }, score: near(R * 0.85, 0.3) },
+  ];
+}
+
+function islandSpecials(rng: RNG, c: P2, v: P2, R: number): SpecialReq[] {
+  const st = rng.pick<HotelStyle>(['skypark', 'sail', 'archTwin', 'pyramid', 'terraced']);
+  const r = HOTEL_LOTS[st];
+  const rr = HOTEL_LOTS.resort;
+  return [
+    { plan: { kind: 'hotel', hotel: st, w: r[0], d: r[2], label: 'Island Resort' }, score: (x, z) => -Math.hypot(x - c[0], z - c[1]) },
+    { plan: { kind: 'hotel', hotel: 'resort', w: rr[0], d: rr[2], label: 'Beach Resort' }, score: (x, z) => (x - c[0]) * v[0] + (z - c[1]) * v[1] },
+    { plan: { kind: 'civic', civic: 'park', w: 70, d: 60 }, score: () => 0 },
+  ];
+}
+
+export function specialRange(p: LotPlan): [number, number, number, number] {
+  if (p.kind === 'civic' && p.civic) return CIVIC_LOTS[p.civic];
+  if (p.kind === 'worship' && p.worship) return WORSHIP_STYLES[p.worship].lot;
+  if (p.kind === 'hotel' && p.hotel) return HOTEL_LOTS[p.hotel];
+  if (p.kind === 'power' && p.power) return POWER_LOTS[p.power];
+  if (p.kind === 'farm' && p.farm) return FARM_LOTS[p.farm];
+  return [p.w, p.w, p.d, p.d];
+}
+
+// ---------------------------------------------------------------- outskirts
+
+function placeOutskirts(
+  map: TerrainMap, rng: RNG, city: Site, lots: CityLot[], pads: Pad[], roads: Road[], nodes: RoadNode[], labels: CityLabel[],
+  nextSeed: () => number, h0: (x: number, z: number) => number, dryFlat: (x: number, z: number) => boolean,
+): void {
+  const occupied = (x: number, z: number, r: number) =>
+    map.sites.some((s) => s.kind !== 'farm' && outlineDn(s, x, z) < 1.05) ||
+    pads.some((p) => inPolyGrow(x, z, p.pts, r)) ||
+    map.lakes.some((l) => Math.hypot(l.x - x, l.z - z) < l.r * 1.6 + r) ||
+    map.links.some((l) => l.pts.some((p) => Math.hypot(p.x - x, p.z - z) < r + l.width));
+  const standalone = (cx: number, cz: number, nx: number, nz: number, plan: LotPlan, site: number, label: string): boolean => {
+    const t: P2 = [nz, -nx];
+    const n: P2 = [nx, nz];
+    const o: P2 = [cx - t[0] * plan.w * 0.5 - n[0] * plan.d * 0.5, cz - t[1] * plan.w * 0.5 - n[1] * plan.d * 0.5];
+    const corners = rectAt(o, t, n, plan.w, plan.d);
+    for (const [x, z] of [...corners, [cx, cz] as P2]) if (!dryFlat(x, z) || occupied(x, z, 6)) return false;
+    let top = -Infinity;
+    let low = Infinity;
+    for (const [x, z] of corners) {
+      top = Math.max(top, h0(x, z));
+      low = Math.min(low, h0(x, z));
+    }
+    if (top - low > 9) return false;
+    top = (top + low) / 2 + 0.2;
+    lots.push({ plan, seed: nextSeed(), matrix: lotMatrix(o, t, top), district: 'rural', site });
+    pads.push({ pts: corners.slice() as P2[], top: top + 0.01, bottom: low - 1.5, inner: '#7d9a55', street: false });
+    const r = Math.hypot(plan.w, plan.d) / 2;
+    forDisc(map, cx, cz, r + 30, (k, x, z) => {
+      if (inPoly(x, z, corners)) map.heights[k] = Math.min(map.heights[k], top - 0.4);
+      else {
+        const d = distToPoly(x, z, corners);
+        if (d < 30) map.heights[k] = map.heights[k] + (top - 0.05 - map.heights[k]) * smoothstep(30, 0, d);
+      }
+    });
+    labels.push({ text: label, sub: '', x: cx, y: top + 35, z: cz, kind: 'landmark' });
+    return true;
+  };
+
+  const style = rng.weighted<PowerStyle>([['gas', 30], ['solar', 22], ['coal', 16], ['nuclear', 16], ['wind', 16]]);
+  const pr = POWER_LOTS[style];
+  const plan: LotPlan = { kind: 'power', power: style, w: rng.range(pr[0], pr[1]), d: rng.range(pr[2], pr[3]) };
+  const names: Record<PowerStyle, string> = { gas: 'Gas Power Station', solar: 'Solar Park', coal: 'Coal Power Station', nuclear: 'Nuclear Power Station', wind: 'Wind Farm' };
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const a = rng.range(0, Math.PI * 2);
+    const d = city.r * rng.range(1.1, 1.8) + Math.max(plan.w, plan.d) / 2;
+    const cx = city.x + Math.cos(a) * d;
+    const cz = city.z + Math.sin(a) * d;
+    const nx = (cx - city.x) / d;
+    const nz = (cz - city.z) / d;
+    if (!standalone(cx, cz, nx, nz, plan, -1, names[style])) continue;
+    let best: RoadNode | null = null;
+    let bd = Infinity;
+    const fx = cx - nx * plan.d / 2;
+    const fz = cz - nz * plan.d / 2;
+    for (const n of nodes) {
+      const dd = Math.hypot(n.x - fx, n.z - fz);
+      if (dd < bd) {
+        bd = dd;
+        best = n;
+      }
+    }
+    if (best && bd < 900) {
+      const y1 = lots[lots.length - 1].matrix.elements[13];
+      roads.push({ ax: best.x, az: best.z, ay: best.y, bx: fx, bz: fz, by: y1, hw: 4, arterial: false });
+      gradeAlong(map, segPts(roads[roads.length - 1]), 8, false);
+    }
+    break;
+  }
+
+  const farm = map.sites.find((s) => s.kind === 'farm');
+  if (farm) {
+    const n = 4 + Math.round(farm.r / 150);
+    const styles: FarmStyle[] = ['dairy', 'village', 'orchard', 'greenhouse', 'crop'];
+    const start = rng.range(0, Math.PI * 2);
+    let made = 0;
+    for (let k = 0; k < n * 4 && made < n; k++) {
+      const st = styles[(made + k) % styles.length];
+      const fr = FARM_LOTS[st];
+      const fp: LotPlan = { kind: 'farm', farm: st, w: rng.range(fr[0], fr[1]), d: rng.range(fr[2], fr[3]) };
+      const a = start + (k / (n * 2)) * Math.PI * 2 + rng.range(-0.1, 0.1);
+      const edge = farm.r * outlineScale(farm, a) + fp.d / 2 + 14;
+      const cx = farm.x + Math.cos(a) * edge;
+      const cz = farm.z + Math.sin(a) * edge;
+      if (standalone(cx, cz, Math.cos(a), Math.sin(a), fp, map.sites.indexOf(farm), st === 'village' ? 'Village' : `${st[0].toUpperCase()}${st.slice(1)} farm`)) made++;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- geometry helpers
+
+function distSeg(p: P2, a: P2, b: P2): number {
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t);
+}
+
+/**
+ * Split a side street where it crosses the railway: most stop 4 m short on each side (so the dead ends
+ * get pruned back to the previous junction), about one in three keeps a level crossing.
+ */
+function splitAtRail(run: P2[], rails: P2[][], rng: RNG): P2[][] {
+  if (!rails.length) return [run];
+  const out: P2[][] = [];
+  let cur: P2[] = [run[0]];
+  for (let i = 0; i + 1 < run.length; i++) {
+    const a = run[i];
+    const b = run[i + 1];
+    const hits: number[] = [];
+    for (const r of rails) for (let k = 0; k + 1 < r.length; k++) {
+      const t = segCross(a, b, r[k], r[k + 1]);
+      if (t) hits.push(t[0]);
+    }
+    hits.sort((x, y) => x - y);
+    const L = dist(a, b);
+    for (const t of hits) {
+      if (rng.chance(0.35)) continue; // keep this crossing
+      const gap = 4 / Math.max(1, L);
+      cur.push(lerp(a, b, Math.max(0, t - gap)));
+      out.push(cur);
+      cur = [lerp(a, b, Math.min(1, t + gap))];
+    }
+    cur.push(b);
+  }
+  out.push(cur);
+  return out.filter((p) => p.length >= 2 && runLen(p) > 8);
+}
+
+/** Rotation that makes local -z point along `out` (x, z). */
+function rotFromOut(out: P2): number {
+  return Math.atan2(-out[0], -out[1]);
+}
+
+/** Cut every roughly-right-angled (or sharper) corner of a CCW polygon by c metres (Barcelona's xamfrans). */
+function chamferPoly(p: P2[], c: number): P2[] {
+  const out: P2[] = [];
+  const n = p.length;
+  for (let i = 0; i < n; i++) {
+    const a = p[(i - 1 + n) % n];
+    const b = p[i];
+    const d = p[(i + 1) % n];
+    const l1 = dist(a, b);
+    const l2 = dist(b, d);
+    const t1 = norm([b[0] - a[0], b[1] - a[1]]);
+    const t2 = norm([d[0] - b[0], d[1] - b[1]]);
+    const turn = Math.acos(Math.max(-1, Math.min(1, t1[0] * t2[0] + t1[1] * t2[1])));
+    // Convex corner (left turn on a CCW outline), turning 60 degrees or more, with room for the cut.
+    const cross = t1[0] * t2[1] - t1[1] * t2[0];
+    if (cross > 0 && turn > 1.0 && l1 > c * 2.5 && l2 > c * 2.5) {
+      out.push([b[0] - t1[0] * c, b[1] - t1[1] * c], [b[0] + t2[0] * c, b[1] + t2[1] * c]);
+    } else out.push(b);
+  }
+  return out;
+}
+
+/** The point where the sea meets the land nearest the city centre (when there is no bridge). */
+function coastPoint(map: TerrainMap, h0: (x: number, z: number) => number, city: Site): P2 {
+  const [sx, sz] = map.seaDir;
+  for (let d = 0; d < city.r * 2; d += 10) {
+    const x = city.x + sx * d;
+    const z = city.z + sz * d;
+    if (h0(x, z) < 1.5) return [x - sx * 40, z - sz * 40];
+  }
+  return [city.x + sx * city.r * 0.6, city.z + sz * city.r * 0.6];
+}
+
+const dist = (a: P2, b: P2) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+const lerp = (a: P2, b: P2, t: number): P2 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+function norm(v: P2): P2 {
+  const l = Math.hypot(v[0], v[1]) || 1;
+  return [v[0] / l, v[1] / l];
+}
+function rectAt(o: P2, t: P2, n: P2, w: number, d: number): Rect4 {
+  return [o, [o[0] + t[0] * w, o[1] + t[1] * w], [o[0] + t[0] * w + n[0] * d, o[1] + t[1] * w + n[1] * d], [o[0] + n[0] * d, o[1] + n[1] * d]];
+}
+function centroidR(r: Rect4): P2 {
+  return [(r[0][0] + r[2][0]) / 2, (r[0][1] + r[2][1]) / 2];
+}
+function grow(r: Rect4, m: number): Rect4 {
+  const c = centroidR(r);
+  const t = norm([r[1][0] - r[0][0], r[1][1] - r[0][1]]);
+  const n = norm([r[3][0] - r[0][0], r[3][1] - r[0][1]]);
+  return r.map(([x, z]) => {
+    const sx = Math.sign((x - c[0]) * t[0] + (z - c[1]) * t[1]);
+    const sz = Math.sign((x - c[0]) * n[0] + (z - c[1]) * n[1]);
+    return [x + t[0] * sx * m + n[0] * sz * m, z + t[1] * sx * m + n[1] * sz * m] as P2;
+  }) as Rect4;
+}
+/** Lot-local -> world: origin at the front-left corner o, local x along t, local z inward (= t turned left). */
+function lotMatrix(o: P2, t: P2, y: number): THREE.Matrix4 {
+  return new THREE.Matrix4().makeTranslation(o[0], y, o[1]).multiply(new THREE.Matrix4().makeRotationY(Math.atan2(-t[1], t[0])));
+}
+
+function sampleIndex(map: TerrainMap, x: number, z: number): number {
+  const i = Math.max(0, Math.min(map.res - 1, Math.round((x + map.size / 2) / map.cell)));
+  const j = Math.max(0, Math.min(map.res - 1, Math.round((z + map.size / 2) / map.cell)));
+  return j * map.res + i;
+}
+
+function sampleArr(H: Float32Array, map: TerrainMap, x: number, z: number): number {
+  const fx = Math.max(0, Math.min(map.res - 1.001, (x + map.size / 2) / map.cell));
+  const fz = Math.max(0, Math.min(map.res - 1.001, (z + map.size / 2) / map.cell));
+  const i = Math.floor(fx);
+  const j = Math.floor(fz);
+  const tx = fx - i;
+  const tz = fz - j;
+  const r = map.res;
+  return (H[j * r + i] * (1 - tx) + H[j * r + i + 1] * tx) * (1 - tz) + (H[(j + 1) * r + i] * (1 - tx) + H[(j + 1) * r + i + 1] * tx) * tz;
+}
+
+function forDisc(map: TerrainMap, x: number, z: number, r: number, fn: (k: number, x: number, z: number) => void): void {
+  const { res, size, cell } = map;
+  const ir = Math.ceil(r / cell);
+  const ci = Math.round((x + size / 2) / cell);
+  const cj = Math.round((z + size / 2) / cell);
+  for (let j = Math.max(0, cj - ir); j <= Math.min(res - 1, cj + ir); j++) {
+    for (let i = Math.max(0, ci - ir); i <= Math.min(res - 1, ci + ir); i++) {
+      const px = -size / 2 + i * cell;
+      const pz = -size / 2 + j * cell;
+      if (Math.hypot(px - x, pz - z) <= r) fn(j * res + i, px, pz);
+    }
+  }
+}
+
+/** Distance from the site centre over the outline radius in that direction (1 = on the outline). */
+function outlineDn(s: Site, x: number, z: number): number {
+  const a = Math.atan2(z - s.z, x - s.x);
+  return Math.hypot(x - s.x, z - s.z) / (s.r * outlineScale(s, a));
+}
+
+function outlineScale(s: Site, a: number): number {
+  const n = s.outline.length;
+  const f = ((((a / (Math.PI * 2)) % 1) + 1) % 1) * n;
+  const i = Math.floor(f) % n;
+  const t = f - Math.floor(f);
+  const r = (q: number) => Math.hypot(s.outline[q][0] - s.x, s.outline[q][1] - s.z);
+  return (r(i) * (1 - t) + r((i + 1) % n) * t) / s.r;
+}
+
+function inPolyGrow(x: number, z: number, p: P2[], grow: number): boolean {
+  return inPoly(x, z, p) || distToPoly(x, z, p) <= grow;
+}
+
+function distToPoly(x: number, z: number, q: P2[]): number {
+  let best = Infinity;
+  for (let i = 0; i < q.length; i++) {
+    const [ax, az] = q[i];
+    const [bx, bz] = q[(i + 1) % q.length];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  }
+  return best;
+}
+
+function segPts(r: Road): LinkPoint[] {
+  const L = Math.hypot(r.bx - r.ax, r.bz - r.az);
+  const n = Math.max(1, Math.round(L / 4));
+  return Array.from({ length: n + 1 }, (_, q) => ({ x: r.ax + ((r.bx - r.ax) * q) / n, z: r.az + ((r.bz - r.az) * q) / n, y: r.ay + ((r.by - r.ay) * q) / n }));
+}
+
+/**
+ * Grade the ground to a road: just under the asphalt across its width, then banks easing back to the
+ * ground. With `hiddenOnly` the ground under the asphalt is only ever lowered (city streets, which have
+ * their own curbs and skirts) and the verges ease down to the road edge.
+ */
+function gradeAlong(map: TerrainMap, pts: LinkPoint[], width: number, hiddenOnly = false): void {
+  const hw = width / 2;
+  const reach = hw + 10;
+  const bestD = new Map<number, [number, number]>();
+  for (const p of pts) {
+    forDisc(map, p.x, p.z, reach, (k, x, z) => {
+      const d = Math.hypot(x - p.x, z - p.z);
+      const b = bestD.get(k);
+      if (!b || d < b[0]) bestD.set(k, [d, p.y]);
+    });
+  }
+  for (const [k, [d, y]] of bestD) {
+    const H = map.heights;
+    if (d <= hw + 0.5) H[k] = hiddenOnly ? Math.min(H[k], y - 0.3) : y - 0.1;
+    else if (!hiddenOnly) H[k] = y - 0.1 + (H[k] - (y - 0.1)) * smoothstep(hw + 0.5, reach, d);
+    else {
+      const target = y - 0.3 + (d - hw - 0.5) * 0.35;
+      if (H[k] > target) H[k] = target + (H[k] - target) * smoothstep(hw + 0.5, reach, d);
+    }
+  }
+}
+
+function clearTrees(map: TerrainMap, pads: Pad[], roads: Road[]): void {
+  const S = 4;
+  const n = Math.ceil(map.size / S);
+  const occ = new Uint8Array(n * n);
+  const mark = (x: number, z: number) => {
+    const i = Math.floor((x + map.size / 2) / S);
+    const j = Math.floor((z + map.size / 2) / S);
+    if (i >= 0 && j >= 0 && i < n && j < n) occ[j * n + i] = 1;
+  };
+  for (const p of pads) {
+    const xs = p.pts.map((q) => q[0]);
+    const zs = p.pts.map((q) => q[1]);
+    for (let x = Math.min(...xs) - 4; x <= Math.max(...xs) + 4; x += S / 2) {
+      for (let z = Math.min(...zs) - 4; z <= Math.max(...zs) + 4; z += S / 2) if (inPolyGrow(x, z, p.pts, 4)) mark(x, z);
+    }
+  }
+  for (const r of roads) {
+    for (const p of segPts(r)) for (let dx = -r.hw - 5; dx <= r.hw + 5; dx += S / 2) for (let dz = -r.hw - 5; dz <= r.hw + 5; dz += S / 2) mark(p.x + dx, p.z + dz);
+  }
+  const T = map.trees;
+  const keep: number[] = [];
+  for (let q = 0; q < T.length; q += 5) {
+    const i = Math.floor((T[q] + map.size / 2) / S);
+    const j = Math.floor((T[q + 2] + map.size / 2) / S);
+    if (i >= 0 && j >= 0 && i < n && j < n && occ[j * n + i]) continue;
+    keep.push(T[q], heightAt(map, T[q], T[q + 2]), T[q + 2], T[q + 3], T[q + 4]);
+  }
+  map.trees = new Float32Array(keep);
+}

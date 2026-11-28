@@ -577,6 +577,190 @@ The user's change: far fewer mountains, a smaller map, and the map laid out arou
   - the city, towns and island average 4 % slope
   - the bridge ends sit on the ground
 
+## City generator (first version done)
+
+**Status:**
+- Works end to end:
+  - code in `src/city/` (layout, lots, streetMesh, cityChunks, main), plus `city.html`, `massingMesher.ts` and window-shader styles 22 / 23
+  - about 290–320 lots per region; the plan takes ~0.2–0.3 s and the street meshes ~0.4 s; buildings stream in after that
+  - big buildings share their superblock with ordinary lots in the strips beside and behind them, so there's no empty paving
+  - downtown is mostly towers
+  - checked in day, night and close-up screenshots
+- **Next:**
+  - moving traffic and pedestrians
+  - a waterfront promenade along the coast
+  - the rail line continuing off the bridge
+  - street-light pools at night
+  - real-GPU frame-rate tuning (detail distances, chunk size)
+
+
+Fill the terrain's sites with streets and every building type from the Building Lab, sized and zoned to fit, on a new page: the **City** view (`city.html`, code in `src/city/`).
+
+- **Street layout:** each site gets its own street grid, turned to face the coast.
+  - Block sizes depend on the district: small downtown blocks, larger ones further out.
+  - Every few streets is an arterial (wider, 4 lanes, with a tree-lined median).
+  - Blocks are clipped to the site outline and to dry land.
+  - Big uses (stadium, university, zoo, hospital, high school, big park, landmark hotels and mosques, train station) merge 2 × 1 or 2 × 2 blocks into a superblock, and the streets inside it are removed.
+- **Lots:** blocks are split into two back-to-back rows of lots facing their streets, with widths drawn from each type's size range. Big uses take a whole block or superblock, facing its best street. Leftover land becomes gardens, courtyards or parking.
+- **Main city districts** (by distance from a downtown on the waterfront, plus noise):
+  - **Downtown:** office towers in all designs, landmark hotels (sail, sky-park, twin arch, pyramid, cylinders, terraced), apartment towers and parking garages.
+  - **Inner ring:** mid-rise blocks, apartments, retail and bazaars, civic buildings (hospital, police, fire, clinics) and places of worship.
+  - **Residential rings:** row houses, houses and some apartments, with primary and high schools, parks, local mosques, churches and temples, clinics and corner shops.
+  - **Industrial / port sector:** warehouses and factories, a waste yard, utilities and a collection point.
+  - **Specials:** one stadium, one university campus, a central park and maybe a zoo, a bus stand, and a train station at the bridge landing.
+  - **Outskirts:** the power station (coal, gas, nuclear, solar or wind) sits outside the city on the industrial side.
+- **Towns:** houses and row houses, a bazaar or strip mall, a local mosque, a primary school, a clinic, a small park and a gas station by the highway.
+- **Island district:** resort and landmark hotels, a few towers, a park and a plaza, reached from the bridge.
+- **Farmland:** farmsteads (crop, dairy, orchard, greenhouse, village) around the edge of the fields.
+- **Terrain integration:**
+  - Each site's relief is compressed (to under 1 % grade) and blended back into the land around it.
+  - Blocks are flat pads with curbs, and low retaining walls where the street falls away.
+  - Streets follow the graded ground.
+  - Highways are trimmed to the city edge and joined to the grid; the bridge landing joins the waterfront road.
+- **Roads:** asphalt with lane markings, centre lines and zebra crossings at junctions; curbs, verges and sidewalks; street lamps that glow at night.
+- **Rendering for weak GPUs:**
+  - Chunks about 150 m across.
+  - **Three LODs:** near (full detail), far (silhouette and facades), and a new **massing** level. Massing draws each building as its volumes, each wall one quad with a facade style that repeats windows floor by floor, so it still lights up at night.
+  - Built progressively under a per-frame time budget; the near level is built only for chunks the camera approaches.
+- **Life:** the animation layer (smoke, fans, fountains...) and helicopters between helipads. Moving traffic comes next.
+- **City page:** the seed is shared with the Terrain Lab; district and landmark labels, a minimap, day / night, click a building to inspect and fly to it, and stats.
+
+## City generator v2: organic streets, bigger region (done)
+
+The user's feedback: "a world of boxes", too few buildings.
+
+- **Map:** 4.6 km at 6 m cells (it was 3 km). Site sizes scale with the map: the main city is ~1.9 km across, and the towns, island, farmland and mountain are about 1.5× bigger.
+- **Organic street network** (`src/city/graph.ts`): a planar graph of road polylines. Crossings are split and nearby ends snapped, dead ends are dropped, and the faces it traces become blocks of any shape.
+- **Main roads:**
+  - City: curving radial avenues out of downtown, five ring roads, a perimeter road at the city limits, a waterfront drive along the coast, and the bridge avenue.
+  - Towns: a main street towards the city, a cross street, a ring lane and two radials.
+  - Island: the bridge avenue and a ring road.
+- **Side streets:** each area between main roads gets its own grid, turned to its longest main road. Block size depends on the district.
+  - A new **old town** district, on the waterfront flank of downtown, has tight, deliberately irregular lanes.
+  - Side streets hugging a main road are dropped, since they only cut slivers.
+- **Big buildings:** they reserve frontage on a main road before side streets are drawn, and the side streets go round them. That covers the station, landmark hotels, Grand Mosque, stadium, university, hospital, central park, two high schools, the zoo, waste yard, bus terminal, six primary schools, extra parks and a cathedral or temple.
+- **Lot packing:** rectangular lots are packed along every block edge. Fronts face the street; depths are fitted so lots stay inside the block and don't overlap. A second pass squeezes narrow lots into the gaps. Smaller plots: houses 12–18 m wide.
+- **Leftover space:** small or thin blocks become green pocket parks with trees, blocks left mostly empty become green squares, and other leftover ground gets groves or plaza trees.
+- **Flush blocks:** the relief is compressed harder (×0.22), so blocks sit flush with their streets instead of on raised trays.
+- **Rendering:** the massing LOD now draws trees (an 8-triangle crown per tree, street trees included). Junctions are discs, and block curbs, verges and sidewalks follow any outline.
+- **Bug fixed:** towers on shallow lots (under ~34 m deep) produced geometry kilometres away, which showed up as a grey sheet over the city. Towers now keep their full minimum depth, and any model with absurd bounds is regenerated as a mid-rise.
+- **Results:** 1,560–1,900 lots per region (about 1,100–1,270 in the main city), up from ~300. Planning takes ~1.3–3 s.
+- **Still to do:**
+  - Generation isn't fully deterministic: the browser and Node give slightly different lot counts for the same seed.
+  - A few large wedges at the downtown hub still stay paved.
+  - Frame-rate tuning on the real GPU. With full facade detail out to 1,100 m, the overview drew ~1.5M triangles, so the default is now 750 m.
+  - Moving traffic.
+
+## City v3: real-world planning models and zoning (mostly done)
+
+The user asked for cities inspired by real ones (zoning, maps), without the fixed "1 island, 1 mountain" template.
+
+- **Region variety:**
+  - 1–3 towns, farmland next to them, and a 50 % chance of an island district.
+  - 0–2 mountains and a few lakes.
+  - A port on the city's coast.
+- **City plan types** (picked by seed, or with `?plan=`):
+  - **Radial** (Paris, Washington): star avenues out of a central hub and ring boulevards.
+  - **Grid** (Barcelona's Eixample, Manhattan): a regular avenue grid aligned to the coast, square blocks with cut (chamfered) corners, and one or two diagonal avenues cutting across.
+  - **Sectors** (Islamabad):
+    - Square sectors separated by wide avenues with green belts.
+    - Each sector has a central markaz (shops, mid-rises, a mosque) and a sector park.
+    - A Blue Area downtown strip along the main avenue.
+  - **Old city plus expansion** (Lahore, Delhi, Karachi):
+    - A walled old city of tight organic lanes ringed by a circular road and a garden.
+    - Colonial civil lines next to it: big grid blocks with bungalows.
+    - Modern housing schemes ("phases") beyond, each with its own grid.
+- **Zoning** from classic urban geography:
+  - Concentric rings (Burgess): downtown, then a mixed inner ring, then residential densities falling outward.
+  - Sectors (Hoyt): industry and the port along one stretch of coast and the highway corridor, workers' housing next to it, and an upmarket area (villas on big plots) on the other side, along the water.
+  - Multiple centres: sub-centres (markazes and local high streets) where main roads cross.
+  - Corridors: lots fronting main roads become shops and mid-rises (commercial strips), with homes behind them.
+  - Institutional land (campus, hospital) and a network of parks and green belts.
+- **Port:** a container terminal on the coast, with quays built out into the water, container stacks, gantry cranes and moored cargo ships.
+- **Zoning map:** a toggle on the City page shows a big 2D map in real zoning-map colours (residential yellow / orange / brown by density, commercial red, industrial purple, institutional blue, parks green) with a legend.
+- **District names** matched to the plan type: Blue Area, Sector F-7, Old City, Civil Lines, DHA Phase 2, Eixample, Midtown...
+
+**Status:**
+- **Done:**
+  - region variety (1–3 towns, 1–2 farms, an island in about half of regions, 0–2 mountains)
+  - the four plan types, in `src/city/plans.ts`; pick one with `?plan=radial|grid|sectors|oldcity` or the "city plan" picker
+  - green belts on the road graph, Barcelona chamfers, and side-street lattices aligned across avenues
+  - Burgess / Hoyt / multiple-centre zoning, plus commercial corridors on main roads
+  - elite villa districts, markaz cores, port districts with container-terminal yards (`src/city/port.ts`)
+  - named areas
+  - the zoning map (`src/city/zoningMap.ts`; M or the menu toggle, `?zoning=1`)
+  - landmarks whose block fails are built standalone
+  - the city may reach its waterfront past its nominal outline
+- **Results:** 960–1,540 lots per region; every plan and seed generates without errors.
+- **Not done yet:**
+  - quays built out into the water, gantry cranes and moored ships at the port (port yards are on land for now)
+  - an airport
+  - the industrial share runs high on some old-city seeds (about 25 %)
+
+## Port, airport, railway and street furniture (done)
+
+- **Port:**
+  - Concrete quays built out into the water from the port district's coast, with quay walls down to the seabed.
+  - Container yards on the quays, and a service road from the waterfront drive.
+  - Ship-to-shore gantry cranes along the berth, with their booms out over the water.
+  - Moored cargo ships: a hull with a raked bow, rows of deck containers, a bridge with lit windows, and a funnel.
+- **Airport:** on flat land outside the city, with its approaches kept clear of everything else.
+  - The runway has edge lines, a dashed centreline, threshold "piano keys" and touchdown marks.
+  - A parallel taxiway joins it through several links, all with yellow centrelines.
+  - A concrete apron with an airliner on each stand.
+  - A glass terminal, a control tower and hangars.
+  - Runway edge and approach lights glow at night.
+  - An access road links it to the city.
+- **Railway:** one line, planned before the city's streets, so blocks form round it and streets cross it.
+  - **Route:** it runs from the bridge (whose deck already carries a track) past the central station, out through the city, through each nearby town (each gets a station), then off the map to "the rest of the country".
+  - **Routing:** A* over the terrain, avoiding water, steep ground and mountains.
+  - **Gradients:** the height profile is smoothed to gentle railway grades, with embankments and cuttings.
+  - **Track:** a ballast bed, sleepers, two rails, and catenary masts every ~50 m.
+  - **Level crossings:** wherever a street crosses, with striped barrier arms and red warning lights.
+  - **Trains:** a few run along the line, stopping at the stations.
+- **Street furniture:**
+  - Traffic lights at the junctions of main roads, on corner poles with mast arms over wide roads, glowing red / amber / green at night.
+  - Fire hydrants along the sidewalks.
+  - Pad-mounted electricity transformers.
+  - Utility poles with pole-top transformers and overhead wires along residential and town streets.
+  - Bus stops (shelter and bench) on the arterials.
+  - All of it is hidden beyond a few hundred metres, to stay cheap.
+
+**What was built:**
+- **Port** (`src/city/portMesh.ts`, `src/city/port.ts`; placed in `layout.ts`):
+  - Piers 72 × 215 m reach out from the port district (falling back to any working stretch of coast), with quay walls down to the seabed.
+  - On each pier: a container yard with stacked boxes, gantries and trucks, plus a service road to the street network.
+  - Three ship-to-shore cranes line the berth, booms over a moored container ship.
+  - Every seed tested gets a port.
+- **Airport** (`src/city/airportMesh.ts`): reserved as a terrain site (`kind: 'airport'`) before lakes and mountains claim the land, with a 1.3 km runway, or 1 km where that won't fit.
+  - Placed 450 m to 1.6 km from the city, clear of every site; highways route round it, and the field is flattened with banks.
+  - Runway markings as planned, plus edge, threshold and approach lights.
+  - A parallel taxiway with five links and blue edge lights.
+  - An apron with stands, jet bridges and up to 7 airliners in assorted liveries.
+  - A glass terminal with a roof canopy, a control tower, two hangars, a striped car park and an access road.
+  - Every seed tested gets an airport.
+- **Railway** (`src/city/railway.ts`, `railMesh.ts`, `trains.ts`):
+  - **In the city:** the line is a main road flagged `rail` in the road graph, so blocks form round it.
+    - About 35 % of the side streets that meet it keep a level crossing; the rest stop short and are pruned, so blocks merge along the line.
+    - Block edges facing the track get a mesh fence, with no lamps and no lot fronts.
+    - The central station is placed on the line.
+  - **Outside the city:** A* on a 24 m cost grid (water, towns, the island, the airport and the city are off limits; slopes, mountains and farmland cost extra).
+    - Chaikin smoothing and relaxation, with the track straight through the stations.
+    - Height profile: the ground averaged, then a 2 % ruling grade, with the start and each highway crossing pinned (measured max 2.2–2.8 %).
+    - Cut and fill with banks; trees cleared.
+  - **Town stations:** platform, canopy, station building and clock, plus an access road into the town.
+  - **Track:** ballast with shoulders, sleepers every 1.8 m, rails, contact wire and cantilever masts every 60 m; flush crossing panels at level crossings, and crossing gear (raised red / white arms, twin red lamps).
+  - **The line:** from the island over the bridge's track, through the city, past every town, and 1.8 km beyond the map edge over the horizon terrain. It's 11–16 km long and passes 1–3 town stations.
+  - **Trains:** 1–4 push-pull sets of four carriages that bend round curves, brake into every station, dwell 14 s, and reverse at the ends.
+- **Street furniture** (`src/city/furniture.ts`):
+  - traffic lights with visors at junctions of main roads (one axis green, the other red, glowing at night)
+  - hydrants about every 85 m, pad-mounted transformers in dense districts
+  - utility poles with crossarms, pole-top transformers and three sagging wires (one side of each residential street)
+  - bus stops on arterials
+  - Built per 220 m chunk and hidden beyond 520 m.
+- **Costs:** the city plan now takes ~2.4–3.5 s (the rail cost grid and A* add ~1 s).
+- **Tests:** all four plans on two seeds generate with 0 errors; the build passes.
+
 ## Next
 - Building types still open:
   - supertall landmark

@@ -26,10 +26,10 @@ export interface TerrainParams {
 }
 
 export const DEFAULT_TERRAIN: TerrainParams = {
-  seed: 1, size: 3072, res: 513, mountain: 0.8, landShare: 0.62, coastRoughness: 0.5, islands: 2, lakes: 2,
+  seed: 1, size: 4608, res: 769, mountain: 0.8, landShare: 0.62, coastRoughness: 0.5, islands: 2, lakes: 2,
 };
 
-export type SiteKind = 'city' | 'town' | 'farm' | 'island';
+export type SiteKind = 'city' | 'town' | 'farm' | 'island' | 'airport';
 export interface Site {
   kind: SiteKind;
   name: string;
@@ -42,6 +42,8 @@ export interface Site {
   fieldAngle?: number;
   fieldW?: number;
   fieldD?: number;
+  /** Airport only: runway direction (unit), runway length, and the field's extent across (q0..q1). */
+  runway?: { a: [number, number]; len: number; q0: number; q1: number };
 }
 export interface LinkPoint { x: number; z: number; y: number }
 export interface Link {
@@ -86,6 +88,7 @@ export interface TerrainMap {
   lakes: Lake[];
   islands: Island[];
   mountain: Mountain | null;
+  mountains: Mountain[];
   trees: TreeData;
   /** Base height (no lakes / islands / grading) at any world (x, z), including outside the map. */
   horizon: (x: number, z: number) => number;
@@ -154,6 +157,21 @@ export function inPolygon(x: number, z: number, pts: [number, number][]): boolea
 export function buildable(map: TerrainMap, x: number, z: number): boolean {
   const h = heightAt(map, x, z);
   return h > 1.5 && slopeAt(map, x, z) < 0.12 && !waterAt(map, x, z) && zoneAt(map, x, z) !== ZONE.road;
+}
+
+/** The farm site nearest to (x, z). */
+export function nearestFarm(sites: Site[], x: number, z: number): Site | null {
+  let best: Site | null = null;
+  let bd = Infinity;
+  for (const s of sites) {
+    if (s.kind !== 'farm') continue;
+    const d = Math.hypot(s.x - x, s.z - z) - s.r;
+    if (d < bd) {
+      bd = d;
+      best = s;
+    }
+  }
+  return best;
 }
 
 /** Farm field under a point: a stable id per field and whether the point is on a field boundary. */
@@ -260,7 +278,9 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   };
 
   // Main city: on the coast, with a waterfront.
-  const Rm = 470 + rand() * 90;
+  // Site sizes scale with the map (they were tuned on a 3,072 m map).
+  const K = size / 3072;
+  const Rm = (580 + rand() * 70) * K;
   let tm = (rand() - 0.5) * 0.3 * size;
   let city: Site | null = null;
   for (let k = 0; k < 12 && !city; k++) {
@@ -274,10 +294,10 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   }
 
   // Island district: offshore in front of the city.
-  let Ri = 190 + rand() * 70;
+  let Ri = (190 + rand() * 70) * K;
   const ti = tm + (rand() - 0.5) * 0.5 * Rm;
   const sci = coastS(ti);
-  let gap = 230 + rand() * 110;
+  let gap = (230 + rand() * 110) * K;
   let si = sci + gap + Ri;
   const sMax = half - Ri * 1.35 - 90;
   if (si > sMax) {
@@ -288,35 +308,42 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     si = Math.min(si, sci + gap + Ri);
   }
   const [ix, iz] = P(si, ti);
-  const islandSite = mkSite('island', `${name().replace(/(abad|pur|kot|garh|nagar)$/, '')} Island`, ix, iz, Ri * 0.68);
-  const district: Island = { x: ix, z: iz, r: Ri, h: 7 + rand() * 3, district: true };
+  // Not every region has one: about half get an island district (and its bridge).
+  const hasIsland = rand() < 0.55;
+  const islandSite = hasIsland ? mkSite('island', `${name().replace(/(abad|pur|kot|garh|nagar)$/, '')} Island`, ix, iz, Ri * 0.68) : null;
+  const district: Island | null = hasIsland ? { x: ix, z: iz, r: Ri, h: 7 + rand() * 3, district: true } : null;
 
-  // Two towns, a fair way from the city and from each other.
+  // One to three towns (satellites), a fair way from the city and from each other.
+  const nTowns = 1 + Math.floor(rand() * 3);
   const towns: Site[] = [];
-  for (let relax = 0; relax < 4 && towns.length < 2; relax++) {
+  for (let relax = 0; relax < 4 && towns.length < nTowns; relax++) {
     const k = 1 - relax * 0.2;
-    for (let attempt = 0; attempt < 500 && towns.length < 2; attempt++) {
-      const Rt = 180 + rand() * 70;
-      const x = (rand() * 2 - 1) * (half - Rt - 180);
-      const z = (rand() * 2 - 1) * (half - Rt - 180);
+    for (let attempt = 0; attempt < 500 && towns.length < nTowns; attempt++) {
+      const Rt = (150 + rand() * 100) * K;
+      const x = (rand() * 2 - 1) * (half - Rt - 180 * K);
+      const z = (rand() * 2 - 1) * (half - Rt - 180 * K);
       if (coast(x, z) < 0.06 || landFrac(x, z, Rt) < 0.85) continue;
       const dc = Math.hypot(x - city.x, z - city.z);
-      if (dc < (city.r + Rt + 300) * k || dc > city.r + Rt + 1150) continue;
-      if (Math.hypot(x - ix, z - iz) < (Ri + Rt + 300) * k) continue;
-      if (towns.some((o) => Math.hypot(o.x - x, o.z - z) < (o.r + Rt + 420) * k)) continue;
+      if (dc < (city.r + Rt + 300 * K) * k || dc > city.r + Rt + 1150 * K) continue;
+      if (hasIsland && Math.hypot(x - ix, z - iz) < (Ri + Rt + 300 * K) * k) continue;
+      if (towns.some((o) => Math.hypot(o.x - x, o.z - z) < (o.r + Rt + 420 * K) * k)) continue;
       towns.push(mkSite('town', name(), x, z, Rt));
     }
   }
 
-  // Farmland beside one of the towns (or anywhere it fits).
+  // Farmland beside up to two of the towns (or anywhere it fits).
+  const farms: Site[] = [];
+  const nFarms = Math.min(2, Math.max(1, towns.length));
+  const others = () => sites.filter((s) => s !== farm);
   let farm: Site | null = null;
-  const others = () => sites.filter((s) => s.kind !== 'farm');
+  for (let fi = 0; fi < nFarms; fi++) {
+  farm = null;
   for (let attempt = 0; attempt < 700 && !farm; attempt++) {
-    const Rf = 300 + rand() * 110;
+    const Rf = (300 + rand() * 110) * K;
     let x: number;
     let z: number;
     if (towns.length && attempt < 450) {
-      const t = towns[attempt % towns.length];
+      const t = towns[(attempt + fi) % towns.length];
       const a = rand() * Math.PI * 2;
       const d = t.r + Rf + 80 + rand() * 160;
       x = t.x + Math.cos(a) * d;
@@ -333,33 +360,86 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     farm.fieldW = 55 + rand() * 30;
     farm.fieldD = 32 + rand() * 18;
   }
+  if (farm) farms.push(farm);
+  }
 
-  // One mountain, as far from everything as it can be, wholly inside the map (where the detail is).
-  let mountain: Mountain | null = null;
-  if (params.mountain > 0) {
-    let R = 480 + rand() * 140;
-    let Hm = 200 + 260 * params.mountain;
-    for (let tries = 0; tries < 6 && !mountain; tries++) {
-      let best: Mountain | null = null;
+  // The airport: a long flat field near the city, reserved before lakes and mountains claim the land.
+  // A regional 1 km runway where a 1.3 km one won't fit.
+  for (const len of [1300, 1000]) {
+    if (sites.some((st) => st.kind === 'airport')) break;
+    const half = len / 2 + 60;
+    const q0 = -82;
+    const q1 = 467;
+    for (let attempt = 0; attempt < 4000; attempt++) {
+      const ang = Math.floor(rand() * 24) * (Math.PI / 24);
+      const a: [number, number] = [Math.cos(ang), Math.sin(ang)];
+      const qd: [number, number] = [-a[1], a[0]];
+      const dirC = rand() * Math.PI * 2;
+      const dc = city.r + 450 + rand() * 1100 * K;
+      const cx = city.x + Math.cos(dirC) * dc;
+      const cz = city.z + Math.sin(dirC) * dc;
+      let ok = true;
+      for (let si = -half; si <= half && ok; si += 60) {
+        for (let qi = q0; qi <= q1 && ok; qi += 55) {
+          const x = cx + a[0] * si + qd[0] * qi;
+          const z = cz + a[1] * si + qd[1] * qi;
+          if (!inMap(x, z, 80) || coast(x, z) < 0.05) ok = false;
+          else if (sites.some((o) => siteDn(o, x, z) < 1.15)) ok = false;
+        }
+      }
+      if (!ok) continue;
+      // Outline: the field rectangle, sampled at even angles round its centre (what the site helpers expect).
+      const mid = (q0 + q1) / 2;
+      const ox = cx + qd[0] * mid;
+      const oz = cz + qd[1] * mid;
+      const hs = half;
+      const hq = (q1 - q0) / 2;
+      const outline: [number, number][] = [];
+      for (let q = 0; q < 56; q++) {
+        const th = (q / 56) * Math.PI * 2;
+        const ds = Math.cos(th) * a[0] + Math.sin(th) * a[1];
+        const dq = Math.cos(th) * qd[0] + Math.sin(th) * qd[1];
+        const t = Math.min(hs / Math.max(1e-6, Math.abs(ds)), hq / Math.max(1e-6, Math.abs(dq)));
+        outline.push([ox + Math.cos(th) * t, oz + Math.sin(th) * t]);
+      }
+      const site: Site = { kind: 'airport', name: `${name()} International Airport`, x: ox, z: oz, r: Math.hypot(hs, hq), outline, runway: { a, len, q0, q1 } };
+      (site as Site & { off: number }).off = 0;
+      sites.push(site);
+      break;
+    }
+  }
+
+  // Zero to two mountains, as far from everything as they can be, wholly inside the map.
+  const mountains: Mountain[] = [];
+  const nMountains = params.mountain <= 0 ? 0 : rand() < 0.2 ? 0 : rand() < 0.6 ? 1 : 2;
+  for (let mi = 0; mi < nMountains; mi++) {
+    let R = (480 + rand() * 140) * K * (mi ? 0.7 : 1);
+    let Hm = (200 + 260 * params.mountain) * (mi ? 0.75 : 1);
+    let found: Mountain | null = null;
+    for (let tries = 0; tries < 6 && !found; tries++) {
       let bestScore = 25;
       for (let q = 0; q < 500; q++) {
         const x = (rand() * 2 - 1) * (half - R * 0.95 - 40);
         const z = (rand() * 2 - 1) * (half - R * 0.95 - 40);
         if (coast(x, z) < 0.3) continue;
-        const score = Math.min(...sites.map((s) => Math.hypot(s.x - x, s.z - z) - s.r * 1.15 - R * 0.95));
+        const score = Math.min(...sites.map((s) => Math.hypot(s.x - x, s.z - z) - s.r * 1.15 - R * 0.95), ...mountains.map((m) => Math.hypot(m.x - x, m.z - z) - (m.r + R) * 0.8));
         if (score > bestScore) {
           bestScore = score;
-          best = { x, z, r: R, h: Hm };
+          found = { x, z, r: R, h: Hm };
         }
       }
-      mountain = best;
       R *= 0.85;
       Hm *= 0.92;
     }
+    if (found) mountains.push(found);
   }
+  const mountain = mountains[0] ?? null;
   const mountainAt = (x: number, z: number): number => {
-    if (!mountain) return 0;
-    const M = mountain;
+    let sum = 0;
+    for (const M of mountains) sum += oneMountain(M, x, z);
+    return sum;
+  };
+  const oneMountain = (M: Mountain, x: number, z: number): number => {
     const dx = x - M.x;
     const dz = z - M.z;
     const raw = Math.hypot(dx, dz) / M.r;
@@ -396,7 +476,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   const C = new Float32Array(N);
   const F = new Float32Array(N); // flatness: 1 inside city / town, 0.75 in farmland
   for (const s of sites) {
-    if (s.kind === 'island') continue;
+    if (s.kind === 'island' || s.kind === 'airport') continue;
     const reach = s.r * 1.6;
     const strength = s.kind === 'farm' ? 0.75 : 1;
     forDisc(res, size, cell, s.x, s.z, reach, (k, x, z) => {
@@ -415,7 +495,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   }
 
   // ---- 3. Mountain detail: hydraulic erosion carves gullies and fans; light thermal erosion tidies scree.
-  if (mountain) {
+  for (const mountain of mountains) {
     const r = mountain.r * 1.2;
     const i0 = Math.max(2, Math.floor((mountain.x - r + half) / cell));
     const i1 = Math.min(res - 3, Math.ceil((mountain.x + r + half) / cell));
@@ -429,15 +509,15 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   }
 
   // ---- 4. Islands: the district (flat top, beach ring) and a few small wild ones.
-  const islands: Island[] = [district];
+  const islands: Island[] = district ? [district] : [];
   for (let k = 0; k < params.islands * 60 && islands.length < params.islands + 1; k++) {
-    const r = 45 + rand() * 75;
+    const r = (45 + rand() * 75) * K;
     const x = (rand() * 2 - 1) * (half - r * 1.4 - 120);
     const z = (rand() * 2 - 1) * (half - r * 1.4 - 120);
     const c = coast(x, z);
     if (c > -0.12 || c < -0.7) continue;
     if (islands.some((o) => Math.hypot(o.x - x, o.z - z) < o.r * 1.3 + r * 1.4 + 160)) continue;
-    if (distToSeg(x, z, ix, iz, city.x, city.z) < r * 1.4 + 120) continue; // keep the bridge line clear
+    if (hasIsland && distToSeg(x, z, ix, iz, city.x, city.z) < r * 1.4 + 120) continue; // keep the bridge line clear
     islands.push({ x, z, r, h: 8 + rand() * 26 });
   }
   for (const isl of islands) {
@@ -467,7 +547,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   const links: Link[] = [];
   const cityIdx = sites.indexOf(city);
   for (const t of towns) {
-    const pts = routeHighway(city, t, rand, coast, mountainAt, mountain);
+    const pts = routeHighway(city, t, rand, coast, mountainAt, mountains, sites.filter((st) => st.kind === 'airport'));
     links.push({ kind: 'highway', from: cityIdx, to: sites.indexOf(t), width: 10, pts: profile(pts, hAt, 18, 2.2) });
   }
 
@@ -476,13 +556,13 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   const clearOf = (x: number, z: number, r: number): boolean => {
     if (!inMap(x, z, r * 1.8 + 60)) return false;
     if (sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.r * 1.15 + r * 1.6 + 40)) return false;
-    if (mountain && Math.hypot(mountain.x - x, mountain.z - z) < mountain.r * 0.85 + r) return false;
+    if (mountains.some((m) => Math.hypot(m.x - x, m.z - z) < m.r * 0.85 + r)) return false;
     if (links.some((l) => l.pts.some((p) => Math.hypot(p.x - x, p.z - z) < r * 1.9 + 30))) return false;
-    if (distToSeg(x, z, ix, iz, city.x, city.z) < r * 2.3 + 60) return false;
+    if (hasIsland && distToSeg(x, z, ix, iz, city.x, city.z) < r * 2.3 + 60) return false;
     return true;
   };
   for (let k = 0; k < params.lakes * 250 && lakes.length < params.lakes; k++) {
-    const r = 60 + rand() * 80;
+    const r = (60 + rand() * 80) * K;
     const x = (rand() * 2 - 1) * half;
     const z = (rand() * 2 - 1) * half;
     if (coast(x, z) < 0.12 || !clearOf(x, z, r)) continue;
@@ -502,7 +582,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   // ---- 7. Grade the highways into the ground; build the bridge and grade its landings.
   const road = new Float32Array(N).fill(Infinity); // distance to the nearest road centreline
   for (const l of links) gradeRoad(l.pts, l.width, H, road, res, size, cell);
-  {
+  if (islandSite) {
     // Walk from the island towards the city: leave the island, cross the water, land on the mainland.
     const dx = city.x - ix;
     const dz = city.z - iz;
@@ -534,7 +614,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       }
       // Bridge runs mainland -> island.
       pts.reverse();
-      links.push({ kind: 'bridge', from: cityIdx, to: sites.indexOf(islandSite), width: 17, pts, rail: true });
+      links.push({ kind: 'bridge', from: cityIdx, to: sites.indexOf(islandSite!), width: 17, pts, rail: true });
       // Landings: grade the ground under the ends where the deck meets it.
       const ends = pts.filter((p) => p.y - hAt(p.x, p.z) < 2.5 && hAt(p.x, p.z) > 0);
       gradeRoad(ends, 17, H, road, res, size, cell);
@@ -576,7 +656,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   }
   const Z = new Uint8Array(N);
   for (const s of sites) {
-    const code = s.kind === 'city' ? ZONE.city : s.kind === 'town' ? ZONE.town : s.kind === 'farm' ? ZONE.farm : ZONE.island;
+    const code = s.kind === 'city' || s.kind === 'airport' ? ZONE.city : s.kind === 'town' ? ZONE.town : s.kind === 'farm' ? ZONE.farm : ZONE.island;
     forDisc(res, size, cell, s.x, s.z, s.r * 1.3, (k, x, z) => {
       if (H[k] > 1 && !W[k] && inPolygon(x, z, s.outline)) Z[k] = code;
     });
@@ -598,7 +678,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   for (const l of lakes) forDisc(res, size, cell, l.x, l.z, l.r * 2.4, (k, x, z) => (M[k] = Math.min(1, M[k] + 0.35 * (1 - Math.hypot(x - l.x, z - l.z) / (l.r * 2.4)))));
 
   const map: TerrainMap = {
-    params, size, res, cell, heights: H, moisture: M, water: W, zone: Z, sites, links, lakes, islands, mountain,
+    params, size, res, cell, heights: H, moisture: M, water: W, zone: Z, sites, links, lakes, islands, mountain, mountains,
     trees: new Float32Array(0), horizon: (x, z) => base(x, z), seaDir: sea, maxHeight: maxH, ms: 0,
   };
 
@@ -618,11 +698,12 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       const s = slopeAt(map, jx, jz);
       if (s > 0.8) continue;
       if (zone === ZONE.farm) {
-        if (farm && fieldAt(farm, jx, jz).edge && rand() < 0.3) trees.push(jx, h, jz, 0.7 + rand() * 0.5, 0);
+        const fm = nearestFarm(sites, jx, jz);
+        if (fm && fieldAt(fm, jx, jz).edge && rand() < 0.3) trees.push(jx, h, jz, 0.7 + rand() * 0.5, 0);
         continue;
       }
       const m = M[k];
-      const high = mountain ? h > 60 + mountain.h * 0.25 : false;
+      const high = mountains.some((m) => Math.hypot(m.x - jx, m.z - jz) < m.r * 1.2 && h > 60 + m.h * 0.25);
       const forest = smoothstep(0.56, 0.76, m + 0.2 * noise.fbm(jx * 0.004, jz * 0.004, 3)) * (h < maxH * 0.7 ? 1 : 0);
       let kind = -1;
       if (h < 6 && C[k] < 0.05 && rand() < 0.06) kind = 2;
@@ -662,7 +743,7 @@ function distToSeg(px: number, pz: number, ax: number, az: number, bx: number, b
 }
 
 /** City edge -> town edge: a gently curving line that keeps off the sea and the mountain, resampled every 6 m. */
-function routeHighway(a: Site, b: Site, rand: () => number, coast: (x: number, z: number) => number, mountainAt: (x: number, z: number) => number, mountain: Mountain | null): [number, number][] {
+function routeHighway(a: Site, b: Site, rand: () => number, coast: (x: number, z: number) => number, mountainAt: (x: number, z: number) => number, mountains: Mountain[], avoid: Site[] = []): [number, number][] {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const L = Math.hypot(dx, dz);
@@ -698,7 +779,17 @@ function routeHighway(a: Site, b: Site, rand: () => number, coast: (x: number, z
         x += (gx / gl) * 10;
         z += (gz / gl) * 10;
       }
-      if (mountain) {
+      // Round the airfield.
+      for (const ap of avoid) {
+        for (let g = 0; g < 120 && inPolygon(x, z, ap.outline.map(([px, pz]) => [ap.x + (px - ap.x) * 1.12, ap.z + (pz - ap.z) * 1.12] as [number, number])); g++) {
+          const mx = x - ap.x;
+          const mz = z - ap.z;
+          const ml = Math.hypot(mx, mz) || 1;
+          x += (mx / ml) * 10;
+          z += (mz / ml) * 10;
+        }
+      }
+      for (const mountain of mountains) {
         for (let g = 0; g < 80 && mountainAt(x, z) > 6; g++) {
           const mx = x - mountain.x;
           const mz = z - mountain.z;

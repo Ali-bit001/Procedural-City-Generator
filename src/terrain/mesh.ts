@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { fieldAt, heightAt, inPolygon, waterAt, zoneAt, ZONE, type LinkPoint, type Site, type TerrainMap } from './generate';
+import { fieldAt, heightAt, nearestFarm, inPolygon, waterAt, zoneAt, ZONE, type LinkPoint, type Site, type TerrainMap } from './generate';
 import { Noise2D, smoothstep } from './noise';
 
 const C = (hex: string) => new THREE.Color(hex);
@@ -45,10 +45,10 @@ export function terrainColor(map: TerrainMap, k: number, slope: number, curv: nu
   if (z === ZONE.city || z === ZONE.town || z === ZONE.island) out.lerp(CLEARED, 0.4);
   else if (z === ZONE.road) out.lerp(VERGE, 0.6);
   else if (z === ZONE.farm) {
-    const farm = map.sites.find((s) => s.kind === 'farm');
+    const x = -map.size / 2 + (k % map.res) * map.cell;
+    const zz = -map.size / 2 + Math.floor(k / map.res) * map.cell;
+    const farm = nearestFarm(map.sites, x, zz);
     if (farm) {
-      const x = -map.size / 2 + (k % map.res) * map.cell;
-      const zz = -map.size / 2 + Math.floor(k / map.res) * map.cell;
       const f = fieldAt(farm, x, zz);
       out.copy(CROPS[f.id % CROPS.length]);
       if (f.edge) out.lerp(GULLY, 0.5);

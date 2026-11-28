@@ -1,0 +1,186 @@
+/**
+ * Street furniture (built per chunk, hidden beyond a few hundred metres):
+ *   - traffic lights at junctions of main roads: corner poles facing the oncoming traffic, mast arms
+ *     over wide roads; one axis shows green, the other red (lamps glow at night)
+ *   - fire hydrants along sidewalks, pad-mounted electricity transformers
+ *   - utility poles with crossarms, pole-top transformers and sagging overhead wires on residential and
+ *     town streets
+ *   - bus stops (shelter, bench) on the arterials
+ */
+import * as THREE from 'three';
+import { LocalFrame, MeshBuilder, SHAPES, col } from '../buildings/mesher/MeshBuilder';
+import { rotFromNormal } from '../buildings/spec';
+import { centroid, type P2 } from './graph';
+import type { District, Pad, Road, RoadNode } from './layout';
+
+const POLE = col('#5d6166');
+const DARKBOX = col('#2b2e31');
+const OFF_RED = col('#4a1c1a');
+const OFF_AMBER = col('#4a3a14');
+const OFF_GREEN = col('#163a22');
+const RED = col('#ff3b30');
+const AMBER = col('#ffb000');
+const GREEN = col('#2fe070');
+const HYDRANT = col('#c8312a');
+const HYDRANT_CAP = col('#e7c34a');
+const TRANSFORMER = col('#5f7f5a');
+const CONCRETE = col('#a8a49b');
+const WIRE = col('#2a2a2a');
+const DRUM = col('#7c858c');
+const SHELTER = col('#3f5f7a');
+const BENCH = col('#8a6a48');
+
+const POLE_DISTRICTS = new Set<District>(['suburb', 'midres', 'town', 'townCenter', 'oldtown', 'elite', 'rural', 'markaz']);
+const TRANSFORMER_DISTRICTS = new Set<District>(['cbd', 'inner', 'markaz', 'industrial', 'port', 'island']);
+
+function h01(a: number, b: number): number {
+  let h = (Math.round(a * 10) * 374761393 + Math.round(b * 10) * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Furniture for one block pad. */
+export function padFurniture(b: MeshBuilder, p: Pad): void {
+  if (!p.street) return;
+  const P = p.pts;
+  const n = P.length;
+  const d = p.district ?? 'midres';
+  const top = p.top;
+  const poles = POLE_DISTRICTS.has(d);
+  for (let i = 0; i < n; i++) {
+    const a = P[i];
+    const e = P[(i + 1) % n];
+    const L = Math.hypot(e[0] - a[0], e[1] - a[1]);
+    if (L < 20 || p.rails?.[i]) continue;
+    const tx = (e[0] - a[0]) / L;
+    const tz = (e[1] - a[1]) / L;
+    const nx = -tz;
+    const nz = tx;
+    const at = (s: number, inward: number): [number, number] => [a[0] + tx * s + nx * inward, a[1] + tz * s + nz * inward];
+    const outRot = rotFromNormal(-nx, -nz); // local -z towards the road
+    const seed = h01(a[0], a[1]);
+    // Fire hydrants on the sidewalk, every ~85 m.
+    for (let s = 12 + seed * 30; s < L - 8; s += 85) {
+      const [x, z] = at(s, 1.75);
+      const F = new LocalFrame(b, x, top, z, outRot);
+      F.shape('solid', SHAPES.cylLow, 0, 0.35, 0, 0.16, 0.7, 0.16, HYDRANT);
+      F.shape('solid', SHAPES.cylLow, 0, 0.74, 0, 0.12, 0.1, 0.12, HYDRANT_CAP);
+      F.box('solid', -0.26, 0.42, -0.06, 0.26, 0.52, 0.06, HYDRANT);
+    }
+    // Pad-mounted transformers in the dense districts.
+    if (TRANSFORMER_DISTRICTS.has(d) && L > 60 && seed < 0.55) {
+      const [x, z] = at(L * (0.3 + seed * 0.4), 2.55);
+      const F = new LocalFrame(b, x, top, z, outRot);
+      F.box('solid', -0.85, 0, -0.5, 0.85, 0.12, 0.6, CONCRETE);
+      F.box('solid', -0.75, 0.12, -0.42, 0.75, 1.35, 0.52, TRANSFORMER);
+      F.box('solid', -0.6, 0.4, -0.44, -0.05, 1.2, -0.42, TRANSFORMER.clone().multiplyScalar(0.8));
+      F.box('solid', 0.05, 0.4, -0.44, 0.6, 1.2, -0.42, TRANSFORMER.clone().multiplyScalar(0.8));
+    }
+    // Bus stops on the arterials.
+    const hw = p.hws?.[i] ?? 0;
+    if (hw >= 6.4 && L > 90 && seed > 0.35) {
+      const [x, z] = at(L * 0.5, 2.3);
+      const F = new LocalFrame(b, x, top, z, outRot);
+      F.box('solid', -2.2, 2.45, -0.9, 2.2, 2.6, 0.9, SHELTER);
+      for (const sx of [-2.1, 2.1]) F.box('solid', sx - 0.05, 0, 0.75, sx + 0.05, 2.45, 0.85, POLE);
+      F.box('glass', -2.1, 0.3, 0.78, 2.1, 2.3, 0.82, col('#9fc2d6'));
+      F.box('solid', -1.5, 0.42, 0.25, 1.5, 0.5, 0.7, BENCH);
+      F.box('solid', -1.6, 0, 0.3, -1.5, 0.45, 0.6, POLE);
+      F.box('solid', 1.5, 0, 0.3, 1.6, 0.45, 0.6, POLE);
+      F.box('window', -0.9, 0.9, 0.84, 0.9, 2.0, 0.86, col('#f2f2f2'));
+    }
+    // Utility poles with wires along residential / town streets (one side of the street: CCW edges
+    // whose outward normal points "east-ish", so each street gets one line, not two).
+    if (poles && L > 40 && nx + nz * 0.37 > 0) {
+      const k = Math.max(1, Math.round((L - 12) / 34));
+      const tops: THREE.Vector3[] = [];
+      for (let q = 0; q <= k; q++) {
+        const s = 6 + ((L - 12) * q) / k;
+        const [x, z] = at(s, 0.75);
+        const F = new LocalFrame(b, x, top - 0.03, z, Math.atan2(-tz, tx));
+        F.box('solid', -0.13, 0, -0.13, 0.13, 9.2, 0.13, CONCRETE);
+        F.box('solid', -1.0, 8.5, -0.07, 1.0, 8.65, 0.07, POLE);
+        if ((q + Math.floor(seed * 4)) % 4 === 0) {
+          F.shape('solid', SHAPES.cylLow, 0, 7.2, 0.45, 0.32, 1.0, 0.32, DRUM);
+          F.box('solid', -0.05, 7.0, 0.1, 0.05, 7.1, 0.3, POLE);
+        }
+        tops.push(F.p(0, 8.6, 0));
+      }
+      // Wires: three per span, sagging a little in the middle.
+      for (let q = 0; q + 1 < tops.length; q++) {
+        const A = tops[q];
+        const B = tops[q + 1];
+        for (const off of [-0.9, 0, 0.9]) {
+          // Crossarms run across the street direction: offset the wires sideways along them.
+          const side = new THREE.Vector3(nx, 0, nz).multiplyScalar(off);
+          const p0 = A.clone().add(side).setY(A.y + 0.08);
+          const p2 = B.clone().add(side).setY(B.y + 0.08);
+          const p1 = p0.clone().lerp(p2, 0.5).setY((p0.y + p2.y) / 2 - 0.5);
+          wire(b, p0, p1);
+          wire(b, p1, p2);
+        }
+      }
+    }
+  }
+}
+
+/** A thin flat ribbon (2 triangles, both sides) for overhead wires. */
+function wire(b: MeshBuilder, a: THREE.Vector3, c: THREE.Vector3): void {
+  const up = new THREE.Vector3(0, 0.035, 0);
+  b.quad('solid', a.clone().sub(up), c.clone().sub(up), c.clone().add(up), a.clone().add(up), WIRE, new THREE.Vector3().subVectors(c, a).cross(new THREE.Vector3(0, 1, 0)));
+}
+
+/** Traffic lights at the junctions of main roads. */
+export function junctionSignals(b: MeshBuilder, n: RoadNode, incident: { dir: P2; hw: number }[]): void {
+  if (incident.length < 3 || Math.max(...incident.map((r) => r.hw)) < 5) return;
+  // One axis green, the other red: the first road and the ones (anti)parallel to it go green.
+  const a0 = incident[0].dir;
+  for (const r of incident) {
+    const d = r.dir;
+    const green = Math.abs(d[0] * a0[0] + d[1] * a0[1]) > 0.7;
+    // Traffic arrives heading t = -d; the pole stands on its right-hand side.
+    const t: P2 = [-d[0], -d[1]];
+    const right: P2 = [-t[1], t[0]];
+    const dist = n.r + 2.2;
+    const x = n.x + d[0] * dist + right[0] * (r.hw + 1.3);
+    const z = n.z + d[1] * dist + right[1] * (r.hw + 1.3);
+    const F = new LocalFrame(b, x, n.y + 0.15, z, rotFromNormal(d[0], d[1]));
+    F.box('solid', -0.09, 0, -0.09, 0.09, 4.6, 0.09, POLE);
+    // Mast arm across wide roads, reaching towards the road centre (local +x once the head faces the
+    // oncoming traffic along local -z).
+    const reach = r.hw >= 5.5 ? r.hw * 0.8 : 0;
+    const lx = reach;
+    if (reach) F.box('solid', -0.05, 4.45, -0.06, lx + 0.1, 4.55, 0.06, POLE);
+    const hx = lx;
+    const hy = reach ? 3.3 : 2.6;
+    F.box('solid', hx - 0.26, hy, -0.02, hx + 0.26, hy + 1.25, 0.3, DARKBOX);
+    F.box(green ? 'solid' : 'lamp', hx - 0.16, hy + 0.86, -0.07, hx + 0.16, hy + 1.16, -0.02, green ? OFF_RED : RED);
+    F.box('solid', hx - 0.16, hy + 0.48, -0.07, hx + 0.16, hy + 0.78, -0.02, OFF_AMBER);
+    F.box(green ? 'lamp' : 'solid', hx - 0.16, hy + 0.1, -0.07, hx + 0.16, hy + 0.4, -0.02, green ? GREEN : OFF_GREEN);
+    // Visors over each lamp.
+    for (const yy of [hy + 1.16, hy + 0.78, hy + 0.4]) F.box('solid', hx - 0.2, yy, -0.3, hx + 0.2, yy + 0.04, -0.02, DARKBOX);
+    void AMBER;
+  }
+}
+
+/** Incident road directions at each junction (matched by endpoint position). */
+export function incidence(roads: Road[]): Map<string, { dir: P2; hw: number }[]> {
+  const m = new Map<string, { dir: P2; hw: number }[]>();
+  const key = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+  for (const r of roads) {
+    const L = Math.hypot(r.bx - r.ax, r.bz - r.az) || 1;
+    const d: P2 = [(r.bx - r.ax) / L, (r.bz - r.az) / L];
+    for (const [k, dir] of [[key(r.ax, r.az), d], [key(r.bx, r.bz), [-d[0], -d[1]] as P2]] as [string, P2][]) {
+      let l = m.get(k);
+      if (!l) m.set(k, (l = []));
+      l.push({ dir, hw: r.hw });
+    }
+  }
+  return m;
+}
+export const nodeKey = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+
+/** Centre of a pad (for chunking). */
+export function padCentre(p: Pad): P2 {
+  return centroid(p.pts);
+}
