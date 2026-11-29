@@ -23,7 +23,9 @@ import { CityChunks } from './cityChunks';
 import { buildPort } from './portMesh';
 import { buildAirport } from './airportMesh';
 import { buildRailway } from './railMesh';
+import { buildMotorway } from './motorwayMesh';
 import { TrainFleet } from './trains';
+import { AirTraffic } from './airTraffic';
 import { PLAN_NAMES, PLAN_TYPES } from './plans';
 import { drawZoningMap, zoningLegend } from './zoningMap';
 
@@ -80,7 +82,8 @@ const mats = createCityMaterials();
 const anim = new AnimationLayer();
 const helis = new HelicopterFleet();
 const trains = new TrainFleet();
-scene.add(anim.root, helis.root, trains.root);
+const air = new AirTraffic();
+scene.add(anim.root, helis.root, trains.root, air.root);
 const labels = new THREE.Group();
 scene.add(labels);
 
@@ -267,18 +270,15 @@ function regenerate(): void {
     streets = streetScene.root;
     scene.add(streets);
     extras = new THREE.Group();
-    extras.add(buildPort(layout.port.cranes, layout.port.ships, mats));
-    if (layout.airport) extras.add(buildAirport(layout.airport, mats));
+    if (layout.motorway) extras.add(buildMotorway(layout.motorway, mats, map, layout.roads, map.links));
+    extras.add(buildPort(layout.port.cranes, layout.port.ships, layout.port.land, mats));
+    if (layout.airport) {
+      extras.add(buildAirport(layout.airport, mats));
+      air.build(layout.airport, mats);
+    } else air.dispose();
     if (layout.railway) {
-      extras.add(buildRailway(layout.railway, mats));
-      // Stops: every town station and the central station.
-      const stops = layout.railway.stations.map((st) => ({ x: st.x, z: st.z }));
-      const cs = layout.lots.find((l) => l.plan.civic === 'trainStation');
-      if (cs) {
-        const c = new THREE.Vector3(cs.plan.w / 2, 0, cs.plan.d / 2).applyMatrix4(cs.matrix);
-        stops.push({ x: c.x, z: c.z });
-      }
-      trains.build(layout.railway.line, stops, mats, params.seed);
+      extras.add(buildRailway(layout.railway, mats, map, layout.roads, map.links));
+      trains.build(layout.railway, mats, params.seed);
     } else trains.dispose();
     scene.add(extras);
     chunks = new CityChunks(mats, layout.lots, { waterTanks: 0.4, props: 1, cars: 0.5 });
@@ -291,7 +291,11 @@ function regenerate(): void {
     if (params.zoning) showZoning();
     statsEl.innerHTML = genInfo;
     drawMinimap();
-    if (firstView && !camParam) {
+    const focus = firstView ? focusPose(url.get('focus')) : null;
+    if (focus) {
+      camera.position.copy(focus[0]);
+      controls.target.copy(focus[1]);
+    } else if (firstView && !camParam) {
       const [p, t] = overviewPose(map);
       camera.position.copy(p);
       controls.target.copy(t);
@@ -300,6 +304,63 @@ function regenerate(): void {
     busy.style.display = 'none';
     requestRender(true);
   }, 30);
+}
+
+/** ?focus=power|airport|terminal|farm|station|townstation|bridge: start looking at that feature (handy for checking it). */
+function focusPose(what: string | null): [THREE.Vector3, THREE.Vector3] | null {
+  if (!what || !layout || !map) return null;
+  let t: THREE.Vector3 | null = null;
+  let r = 260;
+  const lotAt = (pred: (l: CityLayout['lots'][number]) => boolean) => {
+    const l = layout!.lots.find(pred);
+    return l ? new THREE.Vector3(l.plan.w / 2, 0, l.plan.d / 2).applyMatrix4(l.matrix) : null;
+  };
+  if (what === 'power') t = lotAt((l) => l.plan.kind === 'power');
+  else if (what === 'port') {
+    t = lotAt((l) => l.plan.kind === 'port');
+    r = 520;
+  }
+  else if (what === 'farm') {
+    t = lotAt((l) => l.plan.kind === 'farm');
+    r = 420;
+  } else if (what === 'airport' || what === 'terminal' || what === 'stand' || what === 'kerb' || what === 'runway') {
+    const a = layout.airport;
+    if (a) {
+      const [s, q, rr] = what === 'terminal' ? [0, 330, 220] : what === 'stand' ? [-80, 300, 70] : what === 'kerb' ? [0, 440, 170] : what === 'runway' ? [-a.len / 2 + 300, 0, 260] : [0, 200, 700];
+      t = new THREE.Vector3(a.c[0] + a.a[0] * s - a.a[1] * q, a.y + 3, a.c[1] + a.a[1] * s + a.a[0] * q);
+      r = rr;
+    }
+  } else if (what === 'station' || what === 'townstation') {
+    const st = layout.railway?.stations.find((s) => s.kind === (what === 'station' ? 'central' : 'town'));
+    if (st) t = new THREE.Vector3(st.x, st.y, st.z);
+    r = 150;
+  } else if (what === 'interchange') {
+    const ic = layout.motorway?.interchange;
+    if (ic) {
+      t = new THREE.Vector3(ic.x, ic.y, ic.z);
+      r = 520;
+    }
+  } else if (what === 'viaduct') {
+    const rw = layout.railway;
+    const st = rw?.stations.find((s) => s.kind === 'central');
+    if (rw && st) {
+      const i = rw.cum.findIndex((c) => c > st.s + 260);
+      const p = rw.line[Math.max(0, i)];
+      const q = rw.line[Math.min(rw.line.length - 1, i + 3)];
+      const tx = q.x - p.x;
+      const tz = q.z - p.z;
+      const l = Math.hypot(tx, tz) || 1;
+      const g = heightAt(map, p.x, p.z);
+      return [new THREE.Vector3(p.x - (tz / l) * 34 - (tx / l) * 30, g + 4, p.z + (tx / l) * 34 - (tz / l) * 30), new THREE.Vector3(p.x + (tx / l) * 25, g + 6, p.z + (tz / l) * 25)];
+    }
+  } else if (what === 'bridge') {
+    const b = map.links.find((l) => l.kind === 'bridge');
+    if (b) t = new THREE.Vector3(b.pts[0].x, b.pts[0].y, b.pts[0].z);
+    r = 200;
+  }
+  if (!t) return null;
+  const d = new THREE.Vector3(map.seaDir[0], 0, map.seaDir[1]).normalize();
+  return [t.clone().add(new THREE.Vector3(d.x * r * 0.8 + d.z * r * 0.5, r * 0.55, d.z * r * 0.8 - d.x * r * 0.5)), t];
 }
 
 function buildLabels(l: CityLayout): void {
@@ -477,8 +538,8 @@ function drawMinimap(): void {
     mctx.stroke();
   }
   for (const l of map.links) {
-    mctx.strokeStyle = l.kind === 'bridge' ? '#ffd34d' : '#3b3d42';
-    mctx.lineWidth = l.kind === 'bridge' ? 2.5 : 1.6;
+    mctx.strokeStyle = l.kind === 'bridge' ? '#ffd34d' : l.kind === 'motorway' ? '#e08a2c' : '#3b3d42';
+    mctx.lineWidth = l.kind === 'bridge' ? 2.5 : l.kind === 'motorway' ? 3 : 1.6;
     mctx.beginPath();
     l.pts.forEach((p, i) => (i ? mctx.lineTo(px(p.x), px(p.z)) : mctx.moveTo(px(p.x), px(p.z))));
     mctx.stroke();
@@ -635,10 +696,11 @@ renderer.setAnimationLoop((time: number) => {
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
-  if (params.animate && anim.count + helis.count + trains.count > 0) {
+  if (params.animate && anim.count + helis.count + trains.count + air.count > 0) {
     anim.update(dt);
     helis.update(dt);
     trains.update(dt);
+    air.update(dt);
     animAccum += dt;
     if (animAccum >= 1 / 30) {
       animAccum = 0;
@@ -653,6 +715,7 @@ renderer.setAnimationLoop((time: number) => {
     if (h === 'chunks' && chunks) chunks.root.visible = false;
     if (h === 'anim') anim.root.visible = false;
     if (h === 'helis') helis.root.visible = false;
+    if (h === 'air') air.root.visible = false;
     if (h === 'trees' && terrain) terrain.trees.visible = false;
     if (h === 'water' && terrain) terrain.water.visible = false;
   }

@@ -761,6 +761,74 @@ The user asked for cities inspired by real ones (zoning, maps), without the fixe
 - **Costs:** the city plan now takes ~2.4–3.5 s (the rail cost grid and A* add ~1 s).
 - **Tests:** all four plans on two seeds generate with 0 errors; the build passes.
 
+## Airport life, a working railway, real farms, a bigger city (done)
+
+The user's feedback: the airport needs a lot of work (more detailed aircraft, animation, things beside the aircraft such as passenger stairs); make the railway work and bridge over the roads instead of cutting them; the road into the solar park runs through it; replace the map-drawn farms with the Building Lab's farms; make the city bigger.
+
+- **Bigger region and city:** the map is 5.76 km (961² samples, still 6 m cells) and the main city is ~1.3 km in radius (it was ~0.95 km). There are now 2,000–3,800 lots per region (960–1,540 before). The city plan takes ~2–3 s in the browser.
+- **Aircraft** (`src/city/aircraft.ts`), in four types: narrow-body twin, wide-body twin, four-engine double-decker and high-wing turboprop. Each has:
+  - a tapered nose with a windscreen and an upswept tail cone
+  - cabin window lines, a cheatline, door outlines and a belly fairing
+  - wings with thickness, sweep and dihedral, winglets and flap-track fairings
+  - engines with intake, fan face, exhaust cone and pylon, or propellers on the turboprop
+  - a fin in the airline's colours with a logo, tailplanes (a T-tail on the turboprop), landing gear with bogies, and navigation lights
+  - eight liveries
+- **Ground equipment:** baggage tug and carts, belt loader, catering truck on its scissor lift, fuel tanker, mobile passenger stairs, pushback tug, ground power unit and cones.
+- **Airport** (`src/city/airportMesh.ts`):
+  - **Stands:** contact stands with lead-in lines, stop bars and safety boxes. Each jet bridge (rotunda, telescopic tunnel, cab and drive wheels) docks at the aircraft's forward door. A full ground crew works round each parked aircraft.
+  - **Remote stands:** aircraft served by passenger stairs at both doors, with apron buses.
+  - **Terminal and landside:** a terminal under a vaulted roof with skylights; a raised departures road with its ramps over the arrivals road; a kerbside canopy, taxis and buses; a loop road and a car park full of cars.
+  - **Other buildings:** a control tower with a base building; hangars, one with an aircraft in maintenance; a cargo terminal with a freighter; a fire station with crash tenders across the runway; a fuel farm; a radar tower.
+  - **Airside extras:** floodlight masts, windsocks, an ILS localizer and glide-slope antenna, hold bars on the links, and a perimeter fence.
+- **Air traffic** (`src/city/airTraffic.ts`):
+  - Three aircraft cycle: approach on a 3° glide slope with a flare, braking rollout, taxi-in to a free stand, park, push back tail-first, start engines, taxi out, hold short, line up, take off (rotate, climb, gear up) and come back later.
+  - The runway is a single token. Aircraft on the ground keep their distance from whatever is ahead, and a push-back waits until the ground is quiet.
+  - Beacons and strobes flash. Baggage trains and an apron bus drive a loop round the stands and stop for aircraft. The radar turns.
+  - A headless run of 1,500 s gives clean cycles with no conflicts.
+- **Railway** (`railway.ts`, `railMesh.ts`, `trains.ts`):
+  - **No more cut streets:** every side street runs under the line.
+  - **Through the city:** the line runs on a viaduct high enough to clear every street under it (lifted over each crossing, 3 % ramps). Hammerhead piers are placed clear of the roads below, with a grass strip under the deck between the streets.
+  - **From the island:** the rail deck rises off the island bridge (the bridge is now 23 m wide, with a double-track deck), and the road deck stays at its own level.
+  - **Outside the city:** the line bridges every highway and road it crosses (2 % ramps, viaduct at the crossing). Routing avoids running alongside highways, and the line avoids the power station.
+  - **Double track** throughout, with right-hand running. The tracks spread round island platforms and merge at the ends of the line. Catenary masts stand outside each track.
+  - **Stations:** island platforms with canopy, benches, lamps, name boards and platform-end signals. Town stations add a building, footbridge and forecourt. The central station on the viaduct adds a glazed concourse under the deck. The Building Lab's train station becomes a 'through' station (hall, forecourt and park-and-ride, no tracks of its own).
+  - **Trains:** each train keeps to its own track. Trains stop centred on each platform and hold at a signal until the merged stretch at the end of the line is free, then reverse there. They keep a safe headway behind the train ahead.
+- **Power station:** it is turned to face the junction that serves it, so its access road runs straight to the gate and never across the site.
+- **Farms:** the terrain no longer paints fields or hedgerows. Each farm site is filled with a grid of Building Lab farms (crop, dairy, orchard, greenhouse, village) fronting farm tracks, with a spine track out to the road network. They keep clear of the railway, highways and roads (80–100 farms per region).
+- **Testing:** all four plans on six seeds generate with 0 errors; every farm, power-station and station model builds; rail grades stay at or under 3 % outside the bridge hump. City-page debug option: `?focus=power|farm|airport|terminal|stand|kerb|runway|station|townstation|viaduct|bridge`.
+
+## Motorway, a bigger port, airport road and aircraft fixes (done)
+
+The user's feedback: the aircraft have a hump in the middle and the tail logo crosses the fin; the airport road doesn't reach the car park; a block in the centre of the city shows bare white ground; the port should be bigger, and its road shouldn't run over water or end abruptly at the gate; add a motorway that crosses the region, with a good-looking interchange at the city entry.
+
+- **Aircraft:** the belly fairing was an ellipsoid stretched vertically through the fuselage (the hump). It now lies along the fuselage. The fin's top edge was inverted, which twisted the fin across itself; it is now a proper swept fin, and the logo disc is sized and centred inside its outline.
+- **Airport access road:** it used to leave the landside loop and run straight back under the car park, terminal, apron and runway to a city on the far side. It now leaves through the landside gate, rounds the end of the airfield (clear of the approach lights) and goes on to the nearest junction.
+- **Bare blocks:** a paved block that is under half built over, or has more than 12,000 m² left empty (big blocks only get lots round their edges), becomes a green square with trees.
+- **Port:**
+  - One big container terminal (150 × 300 m where it fits), with berths, cranes and a ship on each side that has deep water.
+  - A strip of reclaimed land from the terminal gate to the nearest junction carries the access road, so it never crosses water.
+  - On that strip (`portMesh.ts`, `PortLand`): a gate complex (canopy over the lanes, booths, barrier arms, trucks queueing), a truck park with angled bays, waiting trucks and a drivers' canteen, an empty-container depot with stacks and a reach stacker, and floodlight masts.
+- **Motorway** (`src/city/motorway.ts`, `motorwayMesh.ts`):
+  - **Where it meets the city:** it picks a point on one of the city's highways just past the built-up edge, with open ground round it (landward side preferred). Failing that, it builds a new city entry road out to the interchange and on to the nearest town.
+  - **Route:** A* on a 24 m grid from each end of a ±260 m straight run through the interchange out to a dry map edge (skewed crossings are tried too). It avoids water, the city, towns, the airport and the island; slopes, mountains, farmland and running alongside highways cost extra. It continues 1.5 km past each map edge.
+  - **Profile:** a 4 % grade, level through the interchange, raised on bridges (piers clear of the roads below) over every road and highway it crosses, including the airport and power-station roads. The railway bridges over the motorway in turn.
+  - **Carriageways:** three lanes each way with lane and edge lines, hard shoulders, a concrete median barrier, twin-arm lamp columns and guardrails.
+  - **Cloverleaf interchange:** the city road is carried over the motorway on a dual-carriageway bridge. Four 270° loop ramps (radius 42 m) and four outer ramps run round them; raised ramps get decks and piers. Lamp columns line the loops, and gantry signs sit over both carriageways on each approach. The crossed highway is straightened through it and cut round it.
+  - Farms, the power station and the railway keep clear of the interchange, and farm tracks never cross the motorway at grade. A "City Interchange" label is added, the motorway shows in orange on the minimap, and `?focus=interchange` / `?focus=port` open the camera there.
+- **Testing:** every seed tested (1–9, all four plans) gets a motorway and interchange and a full-size port. All farm, power-station and station models build; the build passes.
+
+## Fix: buildings on roads (done)
+
+The user's screenshot (seed 36079, old city) showed buildings standing on streets, on both sides of the city.
+
+- **Cause:** the big reserved buildings (schools, parks, the zoo, hospital, bus stand, hotels) reserve ground beside a main road using the area's simplified, straight-edged outline. A curving road (ring roads, the old city's circular road) can bulge several metres inside those chords. When such a building's block didn't form, it was also built on its own pad regardless of the roads.
+- **Fix:**
+  - reservations are tested against the real main-road lines
+  - a building placed on its own pad is skipped if it would touch a road
+  - a final pass drops any lot whose ground crosses road asphalt, along with its label
+  - the strip mall no longer builds past the front of a shallow lot (its row is now shallower)
+- **Test:** a headless check builds every lot's model and tests its footprint against all road surfaces. It finds 0 buildings and 0 lots on roads on seed 36079 (radial, grid and old city) and on seeds 1 and 2. Before the fix it found 4 buildings and 14 lots on seed 36079. All landmarks are still placed.
+
 ## Next
 - Building types still open:
   - supertall landmark

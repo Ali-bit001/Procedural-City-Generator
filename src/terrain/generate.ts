@@ -26,8 +26,11 @@ export interface TerrainParams {
 }
 
 export const DEFAULT_TERRAIN: TerrainParams = {
-  seed: 1, size: 4608, res: 769, mountain: 0.8, landShare: 0.62, coastRoughness: 0.5, islands: 2, lakes: 2,
+  seed: 1, size: 5760, res: 961, mountain: 0.8, landShare: 0.62, coastRoughness: 0.5, islands: 2, lakes: 2,
 };
+
+/** The island bridge's deck: a road on one side, a double-track railway on the other (offsets from the centreline). */
+export const BRIDGE = { width: 23, roadOff: -5.3, railOff: 5.2, trackGap: 4.5 };
 
 export type SiteKind = 'city' | 'town' | 'farm' | 'island' | 'airport';
 export interface Site {
@@ -38,23 +41,24 @@ export interface Site {
   /** Nominal radius; the real edge is `outline`. */
   r: number;
   outline: [number, number][];
-  /** Farm only: field grid orientation and field size. */
+  /** Farm only: orientation of the farm-lot grid. */
   fieldAngle?: number;
-  fieldW?: number;
-  fieldD?: number;
   /** Airport only: runway direction (unit), runway length, and the field's extent across (q0..q1). */
   runway?: { a: [number, number]; len: number; q0: number; q1: number };
 }
 export interface LinkPoint { x: number; z: number; y: number }
 export interface Link {
-  kind: 'highway' | 'bridge';
+  /** 'motorway': added by the city layer, meshed there (the terrain only draws highways and the bridge). */
+  kind: 'highway' | 'bridge' | 'motorway';
   /** Indices into `sites`. */
   from: number;
   to: number;
   width: number;
   pts: LinkPoint[];
-  /** Bridge only: carries a rail track beside the road. */
+  /** Bridge only: carries a railway beside the road. */
   rail?: boolean;
+  /** Bridge only: the railway's deck level per point where it climbs away from the road (set by the city layer). */
+  railY?: number[];
 }
 export interface Lake {
   x: number;
@@ -159,37 +163,6 @@ export function buildable(map: TerrainMap, x: number, z: number): boolean {
   return h > 1.5 && slopeAt(map, x, z) < 0.12 && !waterAt(map, x, z) && zoneAt(map, x, z) !== ZONE.road;
 }
 
-/** The farm site nearest to (x, z). */
-export function nearestFarm(sites: Site[], x: number, z: number): Site | null {
-  let best: Site | null = null;
-  let bd = Infinity;
-  for (const s of sites) {
-    if (s.kind !== 'farm') continue;
-    const d = Math.hypot(s.x - x, s.z - z) - s.r;
-    if (d < bd) {
-      bd = d;
-      best = s;
-    }
-  }
-  return best;
-}
-
-/** Farm field under a point: a stable id per field and whether the point is on a field boundary. */
-export function fieldAt(site: Site, x: number, z: number): { id: number; edge: boolean } {
-  const a = site.fieldAngle ?? 0;
-  const dx = x - site.x;
-  const dz = z - site.z;
-  const u = (dx * Math.cos(a) + dz * Math.sin(a)) / (site.fieldW ?? 60);
-  const v = (-dx * Math.sin(a) + dz * Math.cos(a)) / (site.fieldD ?? 40);
-  // Rows are staggered so the patchwork doesn't look like a chessboard.
-  const row = Math.floor(v);
-  const uu = u + (((row * 0.618) % 1) + 1) % 1;
-  const col = Math.floor(uu);
-  const fu = uu - col;
-  const fv = v - row;
-  const id = ((col * 73856093) ^ (row * 19349663)) >>> 0;
-  return { id, edge: fu < 0.06 || fv < 0.08 };
-}
 
 // ---------------------------------------------------------------- generation
 
@@ -280,7 +253,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   // Main city: on the coast, with a waterfront.
   // Site sizes scale with the map (they were tuned on a 3,072 m map).
   const K = size / 3072;
-  const Rm = (580 + rand() * 70) * K;
+  const Rm = (640 + rand() * 70) * K;
   let tm = (rand() - 0.5) * 0.3 * size;
   let city: Site | null = null;
   for (let k = 0; k < 12 && !city; k++) {
@@ -357,8 +330,6 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     if (others().some((o) => Math.hypot(o.x - x, o.z - z) < o.r + Rf + 100)) continue;
     farm = mkSite('farm', `${name()} Farms`, x, z, Rf);
     farm.fieldAngle = rand() * Math.PI;
-    farm.fieldW = 55 + rand() * 30;
-    farm.fieldD = 32 + rand() * 18;
   }
   if (farm) farms.push(farm);
   }
@@ -614,10 +585,10 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       }
       // Bridge runs mainland -> island.
       pts.reverse();
-      links.push({ kind: 'bridge', from: cityIdx, to: sites.indexOf(islandSite!), width: 17, pts, rail: true });
+      links.push({ kind: 'bridge', from: cityIdx, to: sites.indexOf(islandSite!), width: BRIDGE.width, pts, rail: true });
       // Landings: grade the ground under the ends where the deck meets it.
       const ends = pts.filter((p) => p.y - hAt(p.x, p.z) < 2.5 && hAt(p.x, p.z) > 0);
-      gradeRoad(ends, 17, H, road, res, size, cell);
+      gradeRoad(ends, BRIDGE.width, H, road, res, size, cell);
     }
   }
 
@@ -698,8 +669,8 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       const s = slopeAt(map, jx, jz);
       if (s > 0.8) continue;
       if (zone === ZONE.farm) {
-        const fm = nearestFarm(sites, jx, jz);
-        if (fm && fieldAt(fm, jx, jz).edge && rand() < 0.3) trees.push(jx, h, jz, 0.7 + rand() * 0.5, 0);
+        // Farmland is filled with farm lots by the city layer: only the odd shade tree here.
+        if (rand() < 0.015) trees.push(jx, h, jz, 0.8 + rand() * 0.5, 0);
         continue;
       }
       const m = M[k];

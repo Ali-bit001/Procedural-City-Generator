@@ -153,10 +153,11 @@ export function generateRetail(spec: RetailSpec): HouseModel {
   switch (form) {
     // ------------------------------------------------------------ strip mall
     case 'stripMall': {
-      const bd = rng.range(14, 18);
+      const z1 = D - 4.5; // service lane behind
+      // Shallow lots get a shallower row (the covered walkway in front must stay on the lot).
+      const bd = Math.max(6, Math.min(rng.range(14, 18), z1 - 3.4));
       const bw = Math.min(W - 6, rng.range(36, 70));
       const x0 = (W - bw) / 2;
-      const z1 = D - 4.5; // service lane behind
       const z0 = z1 - bd;
       const fh = rng.range(4.8, 5.6);
       const wall = jitterHex(rng.pick(STUCCO), rng, 0.03);

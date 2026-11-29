@@ -15,7 +15,6 @@ import { centroid, inset, type P2 } from './graph';
 import { STYLE_ID } from '../render/windowMaterial';
 import type { CityLayout, Pad, Road, RoadNode } from './layout';
 import { incidence, junctionSignals, nodeKey, padFurniture } from './furniture';
-import { crossingGear, trackMesh, type TrackPt } from './railMesh';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
@@ -53,21 +52,7 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
     return b;
   };
   const inc = incidence(layout.roads.filter((r) => !r.rail));
-  // Track direction at each rail node (for the crossing gear).
-  const railDir = new Map<string, P2>();
-  for (const r of layout.roads) {
-    if (!r.rail) continue;
-    const L = Math.hypot(r.bx - r.ax, r.bz - r.az) || 1;
-    const d: P2 = [(r.bx - r.ax) / L, (r.bz - r.az) / L];
-    railDir.set(nodeKey(r.ax, r.az), d);
-    railDir.set(nodeKey(r.bx, r.bz), d);
-  }
-  for (const n of layout.nodes) {
-    if (n.rail === 'crossing') {
-      const d = railDir.get(nodeKey(n.x, n.z));
-      if (d) crossingGear(furn(n.x, n.z), n.x, n.y + 0.15, n.z, d, n.r - 0.6);
-    } else junctionSignals(furn(n.x, n.z), n, inc.get(nodeKey(n.x, n.z)) ?? []);
-  }
+  for (const n of layout.nodes) if (!n.rail) junctionSignals(furn(n.x, n.z), n, inc.get(nodeKey(n.x, n.z)) ?? []);
   for (const r of layout.roads) roadMesh(at((r.ax + r.bx) / 2, (r.az + r.bz) / 2), r);
   for (const n of layout.nodes) nodeMesh(at(n.x, n.z), n);
   for (const p of layout.pads) {
@@ -111,28 +96,8 @@ function stripe(b: MeshBuilder, r: Road, s0: number, s1: number, o0: number, o1:
   b.quad('solid', roadPt(r, s0, o0, lift), roadPt(r, s1, o0, lift), roadPt(r, s1, o1, lift), roadPt(r, s0, o1, lift), c, UP);
 }
 
-/** A railway segment in the city: track, flush (crossing panel) for the first / last few metres at level crossings. */
-function railRoadMesh(b: MeshBuilder, r: Road): void {
-  const L = Math.hypot(r.bx - r.ax, r.bz - r.az);
-  if (L < 0.5) return;
-  const at = (s: number, flush: boolean): TrackPt => {
-    const t = Math.max(0, Math.min(1, s / L));
-    return { x: r.ax + (r.bx - r.ax) * t, y: r.ay + (r.by - r.ay) * t, z: r.az + (r.bz - r.az) * t, flush };
-  };
-  const fa = r.crossA ? Math.min(L / 2, r.crossA + 1.5) : 0;
-  const fb = r.crossB ? Math.min(L / 2, r.crossB + 1.5) : 0;
-  const pts: TrackPt[] = [];
-  if (fa) pts.push(at(0, true), at(fa, true));
-  pts.push(at(fa, false), at(L - fb, false));
-  if (fb) pts.push(at(L - fb, true), at(L, true));
-  trackMesh(b, pts, (Math.abs(r.ax * 7.3 + r.az * 3.1) % 60));
-}
-
 function roadMesh(b: MeshBuilder, r: Road): void {
-  if (r.rail) {
-    railRoadMesh(b, r);
-    return;
-  }
+  if (r.rail) return; // the railway's viaduct is meshed with the railway
   const L = Math.hypot(r.bx - r.ax, r.bz - r.az);
   if (L < 1) return;
   const hw = r.hw;

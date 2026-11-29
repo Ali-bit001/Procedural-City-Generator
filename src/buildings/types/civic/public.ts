@@ -2,7 +2,9 @@
  * Public buildings:
  *   (stadiums live in stadium.ts)
  *   trainStation  -> station hall (tall glazed concourse + wings) on a taxi forecourt, platforms with
- *                    long canopies, tracks, a train at the platform, an enclosed footbridge
+ *                    long canopies, tracks, a train at the platform, an enclosed footbridge; as a
+ *                    'through' station (the city's, beside the railway viaduct) the hall and forecourt
+ *                    with a park-and-ride behind instead of its own tracks
  *   busStand      -> terminal hall, sheltered island platforms with buses in the bays, rickshaws / taxis
  *   parkingGarage -> stacked open decks on columns with cars on every level, scissor ramps, stair core,
  *                    big "P" sign
@@ -12,7 +14,7 @@
 import { massTop, type WindowStyle } from '../../spec';
 import { CAR_COLORS, Site, jitter } from './site';
 
-export function trainStation(s: Site): void {
+export function trainStation(s: Site, through = false): void {
   const { rng, W, D } = s;
   const cx = W / 2;
   const stone = jitter(rng.pick(['#d9cfbd', '#c9b99a', '#b5a58f', '#e2d6bf', '#9c5a45']), rng, 0.03);
@@ -38,6 +40,15 @@ export function trainStation(s: Site): void {
   if (rng.chance(0.6)) s.props.push({ kind: 'bus', x: cx + wingW, y: 0.05, z: 4, rot: Math.PI / 2, color: rng.pick(['#c0392b', '#1f6fb5', '#27ae60']), d: 11 });
   for (const x of [cx - 12 - wingW + 4, cx - 16, cx + 16, cx + 12 + wingW - 4]) s.lights.push({ kind: 'post', x, y: 0.05, z: 11.8, rot: 0 });
   if (cx - 12 - wingW - 3 >= 10) s.parking({ x0: 3, x1: cx - 12 - wingW - 2, z0: 2, z1: 32 });
+
+  if (through) {
+    // The platforms are up on the viaduct beside the lot: a park-and-ride and a bike stand behind the hall.
+    s.parking({ x0: 6, x1: W - 6, z0: 38, z1: D - 4 });
+    for (let x = cx - 10; x <= cx + 10; x += 2.5) s.props.push({ kind: 'bench', x, y: 0.05, z: 36, rot: 0, color: '#6b4a33' });
+    s.info.tracks = 0;
+    s.fence('iron', '#3a3d40', 1.8, [[0, W]]);
+    return;
+  }
 
   // Platforms, tracks and canopies along x behind the hall.
   const px0 = 6;

@@ -3,12 +3,12 @@
  *   - terrain chunks (8 x 8) with three detail levels (cell step 1 / 4 / 8) and skirts that hide the
  *     cracks between neighbours at different levels; flat-shaded, vertex-coloured by biome
  *   - the sea: one large plane out to the horizon; lakes from their outlines
- *   - highways (painted ribbons) and the island bridge (deck, rail track, piers, tied arch)
+ *   - highways (painted ribbons) and the island bridge (road deck, double-track rail deck, piers, tied arch)
  *   - instanced trees (broadleaf / conifer / palm), one draw call per kind
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { fieldAt, heightAt, nearestFarm, inPolygon, waterAt, zoneAt, ZONE, type LinkPoint, type Site, type TerrainMap } from './generate';
+import { BRIDGE, heightAt, ZONE, type LinkPoint, type TerrainMap } from './generate';
 import { Noise2D, smoothstep } from './noise';
 
 const C = (hex: string) => new THREE.Color(hex);
@@ -35,8 +35,7 @@ const GULLY = C('#5f6a4c');
 const RIDGE = C('#b9b2a6');
 const CLEARED = C('#b3b47c');
 const VERGE = C('#9c9478');
-const HEDGE = C('#6c8a45');
-export const CROPS = ['#d6bd62', '#c9a94e', '#86ad4a', '#9cc25a', '#7a9a3e', '#8a6a48', '#a48458', '#d9cf5a', '#9bb866'].map(C);
+const FARMLAND = C('#9fae62');
 
 /** Colour for one map sample: biome, then zone tints (cleared town ground, farm patchwork, road verges). */
 export function terrainColor(map: TerrainMap, k: number, slope: number, curv: number, n: number, out: THREE.Color): THREE.Color {
@@ -44,16 +43,7 @@ export function terrainColor(map: TerrainMap, k: number, slope: number, curv: nu
   const z = map.zone[k];
   if (z === ZONE.city || z === ZONE.town || z === ZONE.island) out.lerp(CLEARED, 0.4);
   else if (z === ZONE.road) out.lerp(VERGE, 0.6);
-  else if (z === ZONE.farm) {
-    const x = -map.size / 2 + (k % map.res) * map.cell;
-    const zz = -map.size / 2 + Math.floor(k / map.res) * map.cell;
-    const farm = nearestFarm(map.sites, x, zz);
-    if (farm) {
-      const f = fieldAt(farm, x, zz);
-      out.copy(CROPS[f.id % CROPS.length]);
-      if (f.edge) out.lerp(GULLY, 0.5);
-    }
-  }
+  else if (z === ZONE.farm) out.lerp(FARMLAND, 0.35);
   return out;
 }
 
@@ -168,9 +158,7 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
             if (wet) y = lo;
           }
           pos.push(X(i), y - drop, X(j));
-          // Farmland: the ground between the field quads reads as hedgerow / track green.
-          if (map.zone[k] === ZONE.farm) cols.push(HEDGE.r, HEDGE.g, HEDGE.b);
-          else cols.push(colors[k * 3], colors[k * 3 + 1], colors[k * 3 + 2]);
+          cols.push(colors[k * 3], colors[k * 3 + 1], colors[k * 3 + 2]);
           return pos.length / 3 - 1;
         };
         for (let b = 0; b <= n; b++) for (let a = 0; a <= n; a++) vert(Math.min(res - 1, i0 + a * step), Math.min(res - 1, j0 + b * step));
@@ -323,9 +311,8 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
   const bridgeParts: THREE.BufferGeometry[] = [];
   for (const l of map.links) {
     if (l.kind === 'highway') roadParts.push(...highwayGeometry(l.pts, l.width));
-    else bridgeParts.push(...bridgeGeometry(map, l.pts, l.width, map.params.seed));
+    else if (l.kind === 'bridge') bridgeParts.push(...bridgeGeometry(map, l.pts, l.width, map.params.seed, l.railY));
   }
-  for (const s of map.sites) if (s.kind === 'farm') roadParts.push(fieldGeometry(map, s));
   if (roadParts.length) infra.add(new THREE.Mesh(mergeGeometries(roadParts), roadMat));
   if (bridgeParts.length) infra.add(new THREE.Mesh(mergeGeometries(bridgeParts), bridgeMat));
   root.add(infra);
@@ -451,63 +438,6 @@ function ribbon(pts: LinkPoint[], off: number, w: number, lift: number, c: THREE
   return out;
 }
 
-/**
- * Farm fields as crisp draped quads (the terrain grid is too coarse for clean field edges): the same staggered
- * grid as fieldAt, inset so hedgerow strips show between them, with furrow stripes along each field.
- */
-function fieldGeometry(map: TerrainMap, farm: Site): THREE.BufferGeometry {
-  const a = farm.fieldAngle ?? 0;
-  const W = farm.fieldW ?? 60;
-  const D = farm.fieldD ?? 40;
-  const ca = Math.cos(a);
-  const sa = Math.sin(a);
-  const world = (u: number, v: number): [number, number] => [farm.x + u * W * ca - v * D * sa, farm.z + u * W * sa + v * D * ca];
-  const pos: number[] = [];
-  const cols: number[] = [];
-  const c = new THREE.Color();
-  const rows = Math.ceil((farm.r * 1.4) / D);
-  const colsN = Math.ceil((farm.r * 1.4) / W) + 1;
-  const ok = (x: number, z: number) => inPolygon(x, z, farm.outline) && zoneAt(map, x, z) === ZONE.farm && !waterAt(map, x, z);
-  const SU = 8;
-  const SV = 3;
-  for (let row = -rows; row < rows; row++) {
-    const sh = (((row * 0.618) % 1) + 1) % 1;
-    for (let col = -colsN; col < colsN; col++) {
-      const u0 = col - sh + 0.035;
-      const u1 = col + 1 - sh - 0.035;
-      const v0 = row + 0.06;
-      const v1 = row + 1 - 0.06;
-      const corners = [world(u0, v0), world(u1, v0), world(u0, v1), world(u1, v1), world((u0 + u1) / 2, (v0 + v1) / 2)];
-      if (!corners.every(([x, z]) => ok(x, z))) continue;
-      const id = ((col * 73856093) ^ (row * 19349663)) >>> 0;
-      const base = CROPS[id % CROPS.length];
-      const ploughed = id % CROPS.length >= 5 && id % CROPS.length <= 6;
-      for (let su = 0; su < SU; su++) {
-        // Furrows: alternate strips a touch darker (stronger on ploughed earth).
-        c.copy(base).multiplyScalar(su % 2 ? (ploughed ? 0.86 : 0.93) : 1);
-        for (let sv = 0; sv < SV; sv++) {
-          const ua = u0 + ((u1 - u0) * su) / SU;
-          const ub = u0 + ((u1 - u0) * (su + 1)) / SU;
-          const va = v0 + ((v1 - v0) * sv) / SV;
-          const vb = v0 + ((v1 - v0) * (sv + 1)) / SV;
-          const P = [world(ua, va), world(ub, va), world(ua, vb), world(ub, vb)].map(([x, z]) => [x, heightAt(map, x, z) + 0.12, z]);
-          for (const q of [0, 2, 1, 1, 2, 3]) {
-            pos.push(...P[q]);
-            cols.push(c.r, c.g, c.b);
-          }
-        }
-      }
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  g.computeVertexNormals();
-  const nrm = g.getAttribute('normal');
-  for (let v = 0; v < nrm.count; v++) if (nrm.getY(v) < 0) nrm.setXYZ(v, -nrm.getX(v), -nrm.getY(v), -nrm.getZ(v));
-  return g;
-}
-
 const ASPHALT = C('#4a4c50');
 const PAINT = C('#e9e4d0');
 const PAINT_Y = C('#e2c048');
@@ -525,17 +455,16 @@ function highwayGeometry(pts: LinkPoint[], width: number): THREE.BufferGeometry[
  * Road-and-rail bridge: concrete deck (road on one side, a ballasted rail track on the other), parapets,
  * piers wherever the ground drops away, and a tied arch over the main span when the crossing is long.
  */
-function bridgeGeometry(map: TerrainMap, pts: LinkPoint[], width: number, seed: number): THREE.BufferGeometry[] {
+function bridgeGeometry(map: TerrainMap, pts: LinkPoint[], width: number, seed: number, railY?: number[]): THREE.BufferGeometry[] {
   const out: THREE.BufferGeometry[] = [];
   const CONCRETE = C('#a3a19a');
   const PIER = C('#8f8c86');
   const GRAVEL = C('#7c7368');
-  const RAIL = C('#55565a');
-  const SLEEPER = C('#6b5a48');
   const ARCH = C(seed % 2 ? '#d24a3a' : '#ecebe6');
   const hw = width / 2;
-  const roadOff = -2.6;
-  const railOff = 4.6;
+  const { roadOff, railOff } = BRIDGE;
+  // The deck splits along this line where the railway climbs away from the road (towards the city's viaduct).
+  const split = 0.3;
   let run = 0;
   let nextPier = 18;
   const L = pts.reduce((s, p, q) => (q ? s + Math.hypot(p.x - pts[q - 1].x, p.z - pts[q - 1].z) : 0), 0);
@@ -544,39 +473,53 @@ function bridgeGeometry(map: TerrainMap, pts: LinkPoint[], width: number, seed: 
     const r = pts[q + 1];
     const dx = r.x - p.x;
     const dz = r.z - p.z;
-    const dy = r.y - p.y;
     const len = Math.hypot(dx, dz);
     const yaw = Math.atan2(dx, dz);
-    const pitch = Math.atan2(dy, len);
-    const l3 = Math.hypot(len, dy) + 0.15;
-    const mx = (p.x + r.x) / 2;
-    const my = (p.y + r.y) / 2;
-    const mz = (p.z + r.z) / 2;
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
-    const at = (off: number, y: number, w: number, h: number, c: THREE.Color) => out.push(obox(mx + rx * off, my + y, mz + rz * off, yaw, pitch, w, h, l3, c));
-    at(0, -0.8, width, 1.5, CONCRETE); // deck slab
-    at(roadOff, 0.0, 10.4, 0.12, ASPHALT); // carriageway
-    at(railOff, 0.05, 4.4, 0.24, GRAVEL); // ballast
-    at(railOff - 0.72, 0.3, 0.12, 0.18, RAIL);
-    at(railOff + 0.72, 0.3, 0.12, 0.18, RAIL);
-    at(-hw + 0.2, 0.55, 0.4, 1.1, CONCRETE); // parapets
-    at(hw - 0.2, 0.55, 0.4, 1.1, CONCRETE);
-    // Sleepers, every couple of metres.
-    for (let s = 0.5; s < len; s += 2) {
-      const t = s / len;
-      out.push(obox(p.x + dx * t + rx * railOff, p.y + dy * t + 0.18, p.z + dz * t + rz * railOff, yaw, pitch, 2.4, 0.14, 0.3, SLEEPER));
+    // One deck strip from lateral o0..o1 at heights ya..yb (p end, r end).
+    const strip = (o0: number, o1: number, ya: number, yb: number, y: number, h: number, c: THREE.Color) => {
+      const dy = yb - ya;
+      const pitch = Math.atan2(dy, len);
+      const l3 = Math.hypot(len, dy) + 0.15;
+      const off = (o0 + o1) / 2;
+      out.push(obox((p.x + r.x) / 2 + rx * off, (ya + yb) / 2 + y, (p.z + r.z) / 2 + rz * off, yaw, pitch, o1 - o0, h, l3, c));
+    };
+    const ra = railY ? railY[q] : p.y;
+    const rb = railY ? railY[q + 1] : r.y;
+    const apart = Math.max(ra - p.y, rb - r.y) > 0.3;
+    if (!apart) {
+      strip(-hw, hw, p.y, r.y, -0.8, 1.5, CONCRETE); // deck slab
+      strip(hw - 0.4, hw, p.y, r.y, 0.55, 1.1, CONCRETE); // parapets
+    } else {
+      // Road deck and rail deck at their own levels, each with its own parapets.
+      strip(-hw, split, p.y, r.y, -0.8, 1.5, CONCRETE);
+      strip(split - 0.4, split, p.y, r.y, 0.55, 1.1, CONCRETE);
+      strip(split + 0.2, hw, ra, rb, -0.8, 1.5, CONCRETE);
+      strip(split + 0.2, split + 0.6, ra, rb, 0.55, 1.1, CONCRETE);
+      strip(hw - 0.4, hw, ra, rb, 0.55, 1.1, CONCRETE);
     }
+    strip(roadOff - 5.2, roadOff + 5.2, p.y, r.y, 0.0, 0.12, ASPHALT); // carriageway
+    strip(railOff - 4.6, railOff + 4.6, ra, rb, 0.05, 0.24, GRAVEL); // ballast bed (the railway draws the track)
+    strip(-hw, -hw + 0.4, p.y, r.y, 0.55, 1.1, CONCRETE); // outer parapet, road side
     // Piers where the ground (or sea floor) drops well below the deck.
     run += len;
     if (run >= nextPier) {
       nextPier += 36;
       const ground = heightAt(map, r.x, r.z);
-      if (r.y - ground > 4) {
-        const bottom = Math.min(ground, 0) - 3;
-        const top = r.y - 1.5;
+      const bottom = Math.min(ground, 0) - 3;
+      const top = r.y - 1.5;
+      if (!apart && r.y - ground > 4) {
         out.push(obox(r.x, (bottom + top) / 2, r.z, yaw, 0, width * 0.55, top - bottom, 2.8, PIER));
         out.push(obox(r.x, top - 0.6, r.z, yaw, 0, width + 0.6, 1.2, 3.4, CONCRETE));
+      } else if (apart) {
+        for (const [o0, o1, y] of [[-hw, split, r.y], [split + 0.2, hw, rb]] as [number, number, number][]) {
+          if (y - ground < 2.5) continue;
+          const t = y - 1.5;
+          const off = (o0 + o1) / 2;
+          out.push(obox(r.x + rx * off, (bottom + t) / 2, r.z + rz * off, yaw, 0, (o1 - o0) * 0.5, t - bottom, 2.4, PIER));
+          out.push(obox(r.x + rx * off, t - 0.6, r.z + rz * off, yaw, 0, o1 - o0, 1.2, 3, CONCRETE));
+        }
       }
     }
   }

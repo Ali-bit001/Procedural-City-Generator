@@ -79,6 +79,7 @@ export function generateCivic(spec: CivicSpec): HouseModel {
   const rng = new RNG(spec.seed);
   const site = new Site(rng, spec.lotWidth, spec.lotDepth, spec.details ?? DEFAULT_DETAILS, spec.seed, spec.form);
   if (spec.form === 'stadium') stadium(site, spec.variant as StadiumDesign | undefined);
+  else if (spec.form === 'trainStation') trainStation(site, spec.variant === 'through');
   else GENERATORS[spec.form](site);
   return site.model(`civic:${spec.form}`);
 }

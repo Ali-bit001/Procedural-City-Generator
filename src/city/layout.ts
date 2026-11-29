@@ -21,17 +21,17 @@
 import * as THREE from 'three';
 import { RNG, hashSeed } from '../core/rng';
 import { Noise2D, smoothstep } from '../terrain/noise';
-import { heightAt, slopeAt, type LinkPoint, type Site, type TerrainMap } from '../terrain/generate';
+import { BRIDGE, heightAt, slopeAt, type Link, type LinkPoint, type Site, type TerrainMap } from '../terrain/generate';
 import { CIVIC_LOTS, type CivicForm } from '../buildings/types/civic';
 import { WORSHIP_STYLES, type WorshipStyle } from '../buildings/types/worship';
 import { HOTEL_LOTS, type HotelStyle } from '../buildings/types/hotel';
 import { POWER_LOTS, type PowerStyle } from '../buildings/types/power';
 import { FARM_LOTS, type FarmStyle } from '../buildings/types/farm';
 import { makeCityPlan, perimeter, pickPlan as pickPlanType, ring, wander, type CityPlan, type Major } from './plans';
-import type { Crane, Ship } from './portMesh';
+import type { Crane, PortLand, Ship } from './portMesh';
 import { AIRPORT, type Airport } from './airportMesh';
-import { segCross } from './graph';
 import { routeRailway, type Railway } from './railway';
+import { MW, finishMotorway, planMotorway, type Motorway } from './motorway';
 import { RoadGraph, centroid, clipToPoly, inPoly, inset, polyArea, quadsOverlap, simplify, type P2, type Rect4 } from './graph';
 
 export type District = 'cbd' | 'inner' | 'oldtown' | 'midres' | 'suburb' | 'elite' | 'markaz' | 'industrial' | 'port' | 'townCenter' | 'town' | 'island' | 'rural';
@@ -71,11 +71,8 @@ export interface Road {
   /** Asphalt half width. */
   hw: number;
   arterial: boolean;
-  /** A railway segment (meshed as track). */
+  /** The railway's corridor through the city (the viaduct is meshed from the railway itself). */
   rail?: boolean;
-  /** Rail only: the end is a level crossing with this disc radius (a / b end). */
-  crossA?: number;
-  crossB?: number;
 }
 export interface RoadNode {
   x: number;
@@ -83,8 +80,8 @@ export interface RoadNode {
   y: number;
   /** Junction disc radius. */
   r: number;
-  /** 'only' = a bend in the railway (no disc), 'crossing' = a level crossing. */
-  rail?: 'only' | 'crossing';
+  /** A bend in the railway corridor (no road, so no disc). */
+  rail?: 'only';
 }
 export interface Pad {
   /** Curb-line polygon (counter-clockwise). */
@@ -122,11 +119,13 @@ export interface CityLayout {
   pads: Pad[];
   labels: CityLabel[];
   /** Port: ship-to-shore cranes and moored ships (meshed separately). */
-  port: { cranes: Crane[]; ships: Ship[] };
+  port: { cranes: Crane[]; ships: Ship[]; land: PortLand[] };
   /** The airport, if a site was found. */
   airport: Airport | null;
-  /** The railway outside the city (and the full line for trains), if any. */
+  /** The railway (the whole line, for the track, the stations and the trains), if any. */
   railway: Railway | null;
+  /** The motorway through the region and its interchange at the city entry, if a route was found. */
+  motorway: Motorway | null;
   /** Extra trees (pocket parks in leftover corners), [x, y, z, scale, kind] like the terrain's. */
   trees: number[];
   ms: number;
@@ -370,21 +369,21 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       return false;
     };
     const valid = (x: number, z: number) => {
-      if (!dryFlat(x, z) || nearBridge(x, z, 16)) return false;
+      if (!dryFlat(x, z) || nearBridge(x, z, 20)) return false;
       const dn = outlineDn(city, x, z);
       return dn < 1 || (dn < 1.4 && nearCoast(x, z));
     };
-    // The railway: off the bridge's track (4.6 m right of the deck centre) or from the waterfront, then
-    // inland at an angle to the avenues, out the far side of the city.
+    // The railway: off the bridge's rail deck (right of the deck centre) or from the waterfront, then
+    // inland at an angle to the avenues on a viaduct, out the far side of the city.
     let railStart: P2 = landing;
     if (bridge) {
       const d = norm([bridge.pts[1].x - bridge.pts[0].x, bridge.pts[1].z - bridge.pts[0].z]);
-      railStart = [landing[0] + d[1] * 4.6, landing[1] - d[0] * 4.6];
+      railStart = [landing[0] + d[1] * BRIDGE.railOff, landing[1] - d[0] * BRIDGE.railOff];
     }
     const railSide = -indSign;
     const ra = Math.atan2(v[1], v[0]) + railSide * rng.range(0.45, 0.7);
     railCity = wander(rng, noise, railStart, [Math.cos(ra), Math.sin(ra)], R * 2.4, 40, 0.02);
-    const majors: Major[] = [...plan.majors, { pts: railCity, hw: 4.5, rail: true }];
+    const majors: Major[] = [...plan.majors, { pts: railCity, hw: 7.5, rail: true }];
     const specials = citySpecials(rng, plan.cbd, v, along, R, indSign, plan.landmarkBias, railCity);
     cfgs.push({ site: cityIdx, c: plan.cbd, v, R, valid, district: plan.district, majors, specials, side: plan.side, chamfer: plan.chamfer, areaName: plan.areaName });
   }
@@ -429,7 +428,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       c: [isl.x, isl.z],
       v,
       R,
-      valid: (x, z) => h0(x, z) > 2.6 && map.water[sampleIndex(map, x, z)] === 0 && outlineDn(isl, x, z) < 1.3 && !nearBridge(x, z, 14),
+      valid: (x, z) => h0(x, z) > 2.6 && map.water[sampleIndex(map, x, z)] === 0 && outlineDn(isl, x, z) < 1.3 && !nearBridge(x, z, 18),
       district: () => 'island',
       majors,
       specials: islandSpecials(rng, [isl.x, isl.z], v, R),
@@ -439,97 +438,122 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
   // ---- 3. Networks, blocks and lots per site.
   for (const cfg of cfgs) buildSite(cfg);
 
-  // ---- 3b. The port: quays built out into the water off the port district, with container yards,
-  // ship-to-shore cranes along the berth and ships alongside.
+  // ---- 3b. The port: a container terminal built out into the water off the port district (berths and
+  // ship-to-shore cranes on both sides where the water allows, ships alongside), joined to the city by
+  // reclaimed land carrying the access road, a gate complex, a truck park and an empty-container depot.
   const cranes: Crane[] = [];
   const ships: Ship[] = [];
+  const portLand: PortLand[] = [];
   {
     const cfg = cfgs.find((c) => c.site === cityIdx);
     if (cfg) {
       const v = cfg.v;
       const along: P2 = [v[1], -v[0]];
-      const piers: P2[] = [];
-      // First along the port district; failing that, any working stretch of the city's coast.
-      for (const strict of [true, false]) for (let u = -cfg.R * 1.6; u <= cfg.R * 1.6 && piers.length < (strict ? 2 : 1); u += 30) {
-        // March seaward from inland to the coast.
-        let coast: P2 | null = null;
-        for (let w = cfg.R * 0.8; w > -cfg.R * 1.2; w -= 6) {
-          const x = cfg.c[0] + along[0] * u + v[0] * w;
-          const z = cfg.c[1] + along[1] * u + v[1] * w;
-          if (h0(x, z) < 0) {
-            coast = [x + v[0] * 6, z + v[1] * 6];
-            break;
+      let done = false;
+      for (const [W, L] of [[150, 300], [120, 260], [90, 220]] as [number, number][]) {
+        for (const strict of [true, false]) {
+          for (let u = -cfg.R * 1.6; u <= cfg.R * 1.6 && !done; u += 30) {
+            // March seaward from inland to the coast.
+            let coast: P2 | null = null;
+            for (let w = cfg.R * 0.8; w > -cfg.R * 1.2; w -= 6) {
+              const x = cfg.c[0] + along[0] * u + v[0] * w;
+              const z = cfg.c[1] + along[1] * u + v[1] * w;
+              if (h0(x, z) < 0) {
+                coast = [x + v[0] * 6, z + v[1] * 6];
+                break;
+              }
+            }
+            if (!coast) continue;
+            const inland: P2 = [coast[0] + v[0] * 60, coast[1] + v[1] * 60];
+            const d = cfg.district(inland[0], inland[1]);
+            if (strict ? d !== 'port' && d !== 'industrial' : d === 'cbd' || d === 'oldtown' || d === 'elite') continue;
+            const n: P2 = [-v[0], -v[1]]; // seaward
+            const t: P2 = [n[1], -n[0]];
+            const o: P2 = [coast[0] - n[0] * 25 - t[0] * W / 2, coast[1] - n[1] * 25 - t[1] * W / 2];
+            let wet = 0;
+            let tests = 0;
+            let bad = false;
+            for (let a = 0.1; a < 1; a += 0.2) {
+              for (let c = 0.25; c < 1; c += 0.15) {
+                const x = o[0] + t[0] * W * a + n[0] * L * c;
+                const z = o[1] + t[1] * W * a + n[1] * L * c;
+                tests++;
+                if (h0(x, z) < -1.5) wet++;
+                if (nearBridge(x, z, 70) || map.islands.some((i) => Math.hypot(i.x - x, i.z - z) < i.r * 1.4 + 60)) bad = true;
+              }
+            }
+            if (bad || wet < tests * (strict ? 0.7 : 0.5)) continue;
+            // Berths: each side with deep water along it gets cranes and a ship.
+            const berths = [-1, 1].filter((side) => {
+              for (let c = 0.3; c < 1; c += 0.15) {
+                const x = o[0] + t[0] * (W / 2 + side * (W / 2 + 22)) + n[0] * L * c;
+                const z = o[1] + t[1] * (W / 2 + side * (W / 2 + 22)) + n[1] * L * c;
+                if (h0(x, z) > -3 || nearBridge(x, z, 60)) return false;
+              }
+              return true;
+            });
+            if (!berths.length) continue;
+            done = true;
+            const top = 3.2;
+            const P = rectAt(o, t, n, W, L) as P2[];
+            pads.push({ pts: polyArea(P) > 0 ? P : P.slice().reverse(), top, bottom: -16, inner: '#a9a59c', street: false, district: 'port' });
+            blockList.push({ pts: P.slice(), district: 'port' });
+            // The container yard covers the terminal, its gate facing the land.
+            const lo: P2 = [o[0] + t[0] * 4 + n[0] * 2, o[1] + t[1] * 4 + n[1] * 2];
+            lots.push({ plan: { kind: 'port', w: W - 8, d: L - 6, label: 'Container Terminal' }, seed: nextSeed(), matrix: lotMatrix(lo, t, top - 0.01), district: 'port', site: cityIdx });
+            labels.push({ text: 'Container Terminal', sub: '', x: coast[0] + n[0] * L * 0.5, y: top + 60, z: coast[1] + n[1] * L * 0.5, kind: 'landmark' });
+            const craneColor = rng.pick(['#c0392b', '#1f6fb5', '#e0e0e0', '#d4a017']);
+            for (const side of berths) {
+              const edgeOff = side > 0 ? W - 1 : 1;
+              const out: P2 = [t[0] * side, t[1] * side];
+              for (let c = 50; c < L - 20; c += 48) cranes.push({ x: o[0] + t[0] * edgeOff + n[0] * c, z: o[1] + t[1] * edgeOff + n[1] * c, y: top, rot: rotFromOut(out), color: craneColor });
+              const len = Math.min(L * 0.85, 230);
+              const beam = len > 200 ? 34 : 28;
+              const cx = o[0] + t[0] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[0] * (L * 0.55);
+              const cz = o[1] + t[1] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[1] * (L * 0.55);
+              ships.push({ x: cx, z: cz, rot: Math.atan2(n[0], n[1]), len, beam, seed: nextSeed() });
+            }
+            // Landside: reclaimed land from the terminal's gate to the nearest junction, carrying the road.
+            const gate: P2 = [coast[0] - n[0] * 25, coast[1] - n[1] * 25];
+            let best: RoadNode | null = null;
+            let bd = Infinity;
+            for (const nd of nodes) {
+              if (nd.rail) continue;
+              const dd = Math.hypot(nd.x - gate[0], nd.z - gate[1]);
+              if (dd < bd) {
+                bd = dd;
+                best = nd;
+              }
+            }
+            if (!best || bd > 900) break;
+            const g = norm([best.x - gate[0], best.z - gate[1]]);
+            const side: P2 = [-g[1], g[0]];
+            const landLen = Math.max(0, bd - 14);
+            const LW = 34; // half width of the reclaimed strip
+            if (landLen > 30) {
+              const A: P2 = [gate[0] + side[0] * LW, gate[1] + side[1] * LW];
+              const B: P2 = [gate[0] - side[0] * LW, gate[1] - side[1] * LW];
+              const strip: P2[] = [A, [A[0] + g[0] * landLen, A[1] + g[1] * landLen], [B[0] + g[0] * landLen, B[1] + g[1] * landLen], B];
+              const stripPts = polyArea(strip) > 0 ? strip : strip.slice().reverse();
+              const sc = centroid(stripPts);
+              forDisc(map, sc[0], sc[1], landLen / 2 + LW + 40, (k, x, z) => {
+                if (inPoly(x, z, stripPts)) map.heights[k] = top - 0.4;
+                else {
+                  const dd = distToPoly(x, z, stripPts);
+                  if (dd < 30 && !pads.some((pd) => pd.street && inPolyGrow(x, z, pd.pts, 2))) map.heights[k] = map.heights[k] + (top - 0.45 - map.heights[k]) * smoothstep(30, 0, dd);
+                }
+              });
+              pads.push({ pts: stripPts, top: top - 0.05, bottom: -16, inner: '#8f8c86', street: false, district: 'port' });
+              blockList.push({ pts: stripPts.slice(), district: 'port' });
+              portLand.push({ x: gate[0], z: gate[1], y: top - 0.05, rot: Math.atan2(g[0], g[1]), len: landLen, w: LW, roadHw: 6, seed: nextSeed() });
+            }
+            const end: P2 = [gate[0] + g[0] * landLen, gate[1] + g[1] * landLen];
+            roads.push({ ax: gate[0], az: gate[1], ay: top, bx: end[0], bz: end[1], by: top, hw: 6, arterial: true });
+            roads.push({ ax: end[0], az: end[1], ay: top, bx: best.x, bz: best.z, by: best.y, hw: 6, arterial: true });
           }
+          if (done) break;
         }
-        if (!coast) continue;
-        const inland: P2 = [coast[0] + v[0] * 60, coast[1] + v[1] * 60];
-        const d = cfg.district(inland[0], inland[1]);
-        if (strict ? d !== 'port' && d !== 'industrial' : d === 'cbd' || d === 'oldtown' || d === 'elite') continue;
-        if (!strict && piers.length) continue;
-        if (piers.some((p) => dist(p, coast!) < 280)) continue;
-        // The pier: 72 m wide, 25 m back onto land and ~200 m out over the water.
-        const L = 215;
-        const W = 72;
-        const n: P2 = [-v[0], -v[1]]; // seaward
-        const t: P2 = [n[1], -n[0]];
-        const o: P2 = [coast[0] - n[0] * 25 - t[0] * W / 2, coast[1] - n[1] * 25 - t[1] * W / 2];
-        const rect = rectAt(o, t, n, W, L);
-        let wet = 0;
-        let bad = false;
-        for (let a = 0.1; a < 1; a += 0.2) {
-          for (let c = 0.25; c < 1; c += 0.15) {
-            const x = o[0] + t[0] * W * a + n[0] * L * c;
-            const z = o[1] + t[1] * W * a + n[1] * L * c;
-            if (h0(x, z) < -1.5) wet++;
-            if (nearBridge(x, z, 60) || map.islands.some((i) => Math.hypot(i.x - x, i.z - z) < i.r * 1.4 + 60)) bad = true;
-          }
-        }
-        // Ships moored alongside need clear water too.
-        const side = rng.chance(0.5) ? 1 : -1;
-        for (let c = 0.3; c < 1; c += 0.2) {
-          const x = o[0] + t[0] * (W / 2 + side * (W / 2 + 22)) + n[0] * L * c;
-          const z = o[1] + t[1] * (W / 2 + side * (W / 2 + 22)) + n[1] * L * c;
-          if (h0(x, z) > -3) bad = true;
-        }
-        if (bad || wet < (strict ? 20 : 14)) continue;
-        piers.push(coast);
-        const top = 3.2;
-        const P = rect.slice() as P2[];
-        pads.push({ pts: polyArea(P) > 0 ? P : P.reverse(), top, bottom: -16, inner: '#a9a59c', street: false, district: 'port' });
-        blockList.push({ pts: P.slice(), district: 'port' });
-        // Container yard on the pier, its gate facing the land.
-        const lw = W - 8;
-        const ld = L - 6;
-        const lo: P2 = [o[0] + t[0] * 4 + n[0] * 2, o[1] + t[1] * 4 + n[1] * 2];
-        lots.push({ plan: { kind: 'port', w: lw, d: ld, label: piers.length === 1 ? 'Container Terminal' : undefined }, seed: nextSeed(), matrix: lotMatrix(lo, t, top - 0.01), district: 'port', site: cityIdx });
-        if (piers.length === 1) labels.push({ text: 'Container Terminal', sub: '', x: coast[0] + n[0] * L * 0.5, y: top + 60, z: coast[1] + n[1] * L * 0.5, kind: 'landmark' });
-        // Cranes along the berth edge, booms out over the ship.
-        const edgeOff = side > 0 ? W - 1 : 1;
-        const out: P2 = [t[0] * side, t[1] * side];
-        const craneColor = rng.pick(['#c0392b', '#1f6fb5', '#e0e0e0', '#d4a017']);
-        for (let c = 60; c < L - 20; c += 52) {
-          const x = o[0] + t[0] * edgeOff + n[0] * c;
-          const z = o[1] + t[1] * edgeOff + n[1] * c;
-          cranes.push({ x: x - out[0] * 0, z: z - out[1] * 0, y: top, rot: rotFromOut(out), color: craneColor });
-        }
-        // The ship, bow towards the open sea.
-        const len = Math.min(L * 0.85, 175);
-        const beam = 28;
-        const cx = o[0] + t[0] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[0] * (L * 0.55);
-        const cz = o[1] + t[1] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[1] * (L * 0.55);
-        ships.push({ x: cx, z: cz, rot: Math.atan2(n[0], n[1]), len, beam, seed: nextSeed() });
-        // Service road from the nearest junction to the gate.
-        const gate: P2 = [coast[0] - n[0] * 30, coast[1] - n[1] * 30];
-        let best: RoadNode | null = null;
-        let bd = Infinity;
-        for (const nd of nodes) {
-          const dd = Math.hypot(nd.x - gate[0], nd.z - gate[1]);
-          if (dd < bd) {
-            bd = dd;
-            best = nd;
-          }
-        }
-        if (best && bd < 500) roads.push({ ax: best.x, az: best.z, ay: best.y, bx: gate[0], bz: gate[1], by: top - 0.05, hw: 5, arterial: false });
+        if (done) break;
       }
     }
   }
@@ -584,7 +608,10 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       for (const [nm, ar] of best) labels.push({ text: nm, sub: '', x: ar.c[0], y: Math.max(0, hAt(ar.c[0], ar.c[1])) + 55, z: ar.c[1], kind: 'district' });
     }
 
-    // Specials reserve ground along a main road, before any side street is drawn.
+    // Specials reserve ground along a main road, before any side street is drawn. The areas' outlines are
+    // simplified chords, so each candidate is also tested against the real main roads (a curving road
+    // can bulge several metres inside a chord).
+    const majorHit = segmentIndex(majorRuns.flatMap((m) => m.pts.slice(1).map((q, k) => ({ ax: m.pts[k][0], az: m.pts[k][1], bx: q[0], bz: q[1], hw: m.hw + (m.belt ?? 0) + SIDEWALK - 0.5 }))));
     const reserved: Reserved[] = [];
     for (const req of cfg.specials) {
       let best: (Reserved & { score: number }) | null = null;
@@ -605,6 +632,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
             const rect = rectAt(o, t, nrm, p.w, p.d);
             if (!rect.every(([x, z]) => inPoly(x, z, inner) && cfg.valid(x, z))) continue;
             if (reserved.some((r) => quadsOverlap(r.rect, grow(rect, 20)))) continue;
+            if (rectSamples(rect, 6).some(([x, z]) => majorHit(x, z, 0))) continue;
             const cx = (rect[0][0] + rect[2][0]) / 2;
             const cz = (rect[0][1] + rect[2][1]) / 2;
             const d = cfg.district(cx, cz);
@@ -620,7 +648,6 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     // the reserved ground.
     const g = new RoadGraph();
     for (const m of majorRuns) g.addPolyline(m.pts, m.hw, true, m.belt ?? 0, m.rail);
-    const railRuns = majorRuns.filter((m) => m.rail).map((m) => m.pts);
     for (const ar of areas) {
       const spec = cfg.side?.(ar, rng) ?? null;
       const [sa, sb] = spec ? [spec.stepA, spec.stepB] : SPACING[ar.district];
@@ -663,7 +690,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
                 let da = Math.abs(((pa - e.ang) % Math.PI + Math.PI) % Math.PI);
                 da = Math.min(da, Math.PI - da);
                 if (da < 0.45 && e.dist < step * 0.55) continue;
-                for (const piece of splitAtRail(run, railRuns, rng)) g.addPolyline(piece, hw, false);
+                g.addPolyline(run, hw, false);
               }
             }
           }
@@ -747,18 +774,14 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       const e = g.edges[ei];
       const [a, b] = [g.nodes[e.a], g.nodes[e.b]];
       const r: Road = { ax: a[0], az: a[1], ay: yOf(e.a), bx: b[0], bz: b[1], by: yOf(e.b), hw: e.hw, arterial: !e.rail && e.major && e.hw >= 6 };
-      if (e.rail) {
-        r.rail = true;
-        if (roadR.has(e.a)) r.crossA = roadR.get(e.a)! + 0.6;
-        if (roadR.has(e.b)) r.crossB = roadR.get(e.b)! + 0.6;
-      }
+      if (e.rail) r.rail = true;
       roads.push(r);
       nodeR.set(e.a, Math.max(nodeR.get(e.a) ?? 0, e.hw));
       nodeR.set(e.b, Math.max(nodeR.get(e.b) ?? 0, e.hw));
     }
     for (const [n, r] of nodeR) {
       const node: RoadNode = { x: g.nodes[n][0], z: g.nodes[n][1], y: yOf(n), r: (roadR.get(n) ?? r) + 0.6 };
-      if (railAt.has(n)) node.rail = roadR.has(n) ? 'crossing' : 'only';
+      if (railAt.has(n) && !roadR.has(n)) node.rail = 'only';
       nodes.push(node);
     }
     // Where the city's railway begins and ends (for the regional line and the trains).
@@ -820,7 +843,10 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       // Blocks that stay mostly empty (sharp wedges where avenues meet) become green squares; other
       // leftover ground gets groves (residential) or a sprinkling of plaza trees (paved districts).
       const covered = placed.reduce((sum, r) => sum + Math.abs(polyArea(r as unknown as P2[])), 0) / Math.max(1, polyArea(blk.zone));
-      const square = covered < 0.3;
+      // ... and so does a paved block whose middle stays mostly empty (big blocks only get lots round
+      // their edges), so it never shows as a bare white plaza.
+      const empty = polyArea(blk.zone) * (1 - covered);
+      const square = covered < 0.3 || (paved && (covered < 0.5 || empty > 12000));
       if (square) pads[pads.length - 1].inner = '#7fa55a';
       groveTrees(blk.zone, placed, y, square ? 0.7 : paved ? 0.25 : 0.65);
     }
@@ -869,29 +895,63 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       const [x, z] = P(end * (len / 2 + d), 0);
       approach.push([end * (len / 2 + d), Math.max(0, heightAt(map, x, z))]);
     }
-    // Access road: from the terminal's kerb to the nearest junction.
-    const kerb = P(0, AIRPORT.parkQ1 + 6);
+    // Access road: out through the landside gate (the loop road round the car park), then round the end
+    // of the airfield if the city lies beyond the runway, to the nearest junction.
+    const toLocal = (x: number, z: number): P2 => [(x - c[0]) * a[0] + (z - c[1]) * a[1], (x - c[0]) * qd[0] + (z - c[1]) * qd[1]];
     let bestN: RoadNode | null = null;
     let bd = Infinity;
+    const gate = P(0, AIRPORT.outerQ);
     for (const n of nodes) {
-      const d = Math.hypot(n.x - kerb[0], n.z - kerb[1]);
+      if (n.rail) continue;
+      const d = Math.hypot(n.x - gate[0], n.z - gate[1]);
       if (d < bd) {
         bd = d;
         bestN = n;
       }
     }
-    if (bestN && bd < 2600) {
-      // A long road follows the ground in segments, then gets graded to it.
-      const steps = Math.max(1, Math.round(bd / 60));
-      let prev: { x: number; z: number; y: number } = { x: kerb[0], z: kerb[1], y };
-      for (let k = 1; k <= steps; k++) {
-        const t = k / steps;
-        const x = kerb[0] + (bestN.x - kerb[0]) * t;
-        const z = kerb[1] + (bestN.z - kerb[1]) * t;
-        const yy = k === steps ? bestN.y : Math.max(1.8, heightAt(map, x, z));
-        roads.push({ ax: prev.x, az: prev.z, ay: prev.y, bx: x, bz: z, by: yy, hw: 5.5, arterial: true });
-        gradeAlong(map, segPts(roads[roads.length - 1]), 11, false);
-        prev = { x, z, y: yy };
+    if (bestN && bd < 3200) {
+      const [sN, qN] = toLocal(bestN.x, bestN.z);
+      const out = AIRPORT.outerQ + 70;
+      const wps: P2[] = [[0, AIRPORT.outerQ], [0, out]];
+      if (qN < out - 40) {
+        // Round the nearer end of the field, clear of the approach lights.
+        const side = sN >= 0 ? 1 : -1;
+        const sEnd = side * (len / 2 + 340);
+        wps.push([sEnd, out]);
+        if (qN < AIRPORT.field0) wps.push([sEnd, Math.max(qN, AIRPORT.field0 - 60)]);
+      }
+      const pts: P2[] = [];
+      wps.forEach((w, k) => {
+        const prevW = wps[k - 1];
+        const nextW = k + 1 < wps.length ? wps[k + 1] : toLocal(bestN!.x, bestN!.z);
+        if (!prevW) {
+          pts.push(w);
+          return;
+        }
+        // Round the corner: cut 30 m off each side.
+        const l0 = Math.hypot(w[0] - prevW[0], w[1] - prevW[1]);
+        const l1 = Math.hypot(nextW[0] - w[0], nextW[1] - w[1]);
+        const r = Math.min(30, l0 * 0.4, l1 * 0.4);
+        pts.push([w[0] + ((prevW[0] - w[0]) * r) / l0, w[1] + ((prevW[1] - w[1]) * r) / l0], [w[0] + ((nextW[0] - w[0]) * r) / l1, w[1] + ((nextW[1] - w[1]) * r) / l1]);
+      });
+      const world = pts.map(([si, qi]) => P(si, qi));
+      world.push([bestN.x, bestN.z]);
+      let prev: { x: number; z: number; y: number } = { x: world[0][0], z: world[0][1], y };
+      for (let k = 1; k < world.length; k++) {
+        const A = world[k - 1];
+        const B = world[k];
+        const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+        const steps = Math.max(1, Math.round(L / 40));
+        for (let q = 1; q <= steps; q++) {
+          const t = q / steps;
+          const x = A[0] + (B[0] - A[0]) * t;
+          const z = A[1] + (B[1] - A[1]) * t;
+          const last = k === world.length - 1 && q === steps;
+          const yy = last ? bestN.y : Math.max(1.8, heightAt(map, x, z));
+          roads.push({ ax: prev.x, az: prev.z, ay: prev.y, bx: x, bz: z, by: yy, hw: 5.5, arterial: true });
+          gradeAlong(map, segPts(roads[roads.length - 1]), 11, false);
+          prev = { x, z, y: yy };
+        }
       }
     }
     const lc = P(0, AIRPORT.termQ1);
@@ -901,6 +961,8 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
 
   /** A landmark whose block couldn't be built still gets built: on its own pad, sidewalk included. */
   function standaloneSpecial(r: Reserved, site: number): void {
+    const hit = segmentIndex(roads.filter((rd) => !rd.rail));
+    if (rectSamples(r.rect, 8).some(([x, z]) => hit(x, z, SIDEWALK))) return;
     const ring = grow(r.rect, SIDEWALK) as unknown as P2[];
     let top = -Infinity;
     let low = Infinity;
@@ -1068,14 +1130,88 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     gradeAlong(map, pts, l.width);
   }
 
+  // ---- 4a. The motorway: routed now, so the airport road, the power station and the farms keep clear of
+  // it; its heights and bridges come once every road outside the city exists.
+  const mwPlan = planMotorway(map, nodes);
+  const reserved: P2[][] = [];
+  let mwLink: Link | null = null;
+  if (mwPlan?.newLink) {
+    // A new city entry road for the interchange: on the ground, graded in.
+    const L = mwPlan.link.pts;
+    const gr = L.map((p) => hAt(p.x, p.z));
+    L.forEach((p, q) => {
+      let sum = 0;
+      let n = 0;
+      for (let w = Math.max(0, q - 8); w <= Math.min(gr.length - 1, q + 8); w++) {
+        sum += gr[w];
+        n++;
+      }
+      p.y = Math.max(1.8, sum / n);
+    });
+    const n0 = nodes.find((n) => Math.hypot(n.x - L[0].x, n.z - L[0].z) < 1);
+    if (n0) for (let q = 0; q < Math.min(12, L.length); q++) L[q].y += (n0.y - L[q].y) * (1 - q / 12);
+    gradeAlong(map, L, 10);
+    map.links.push(mwPlan.link);
+  }
+  if (mwPlan) {
+    const half = map.size / 2;
+    mwLink = { kind: 'motorway', from: -1, to: -1, width: MW.half * 2, pts: mwPlan.path.filter(([x, z]) => Math.abs(x) < half && Math.abs(z) < half).map(([x, z]) => ({ x, z, y: 0 })) };
+    map.links.push(mwLink);
+    const ring: P2[] = [];
+    for (let k = 0; k < 24; k++) ring.push([mwPlan.I[0] + Math.cos((k / 24) * Math.PI * 2) * 250, mwPlan.I[1] + Math.sin((k / 24) * Math.PI * 2) * 250]);
+    reserved.push(ring);
+  }
+
   // ---- 4b. The airport: flat open land outside the built-up areas, approaches clear.
   const airport = placeAirport();
 
-  // ---- 4c. The railway out of the city: past each town's new station and off the map.
-  const railway = railEnds ? routeRailway(map, rng, railEnds, railCity, bridge ?? null, labels, roads, nodes) : null;
+  // ---- 4c. The power station beyond the city, its gate facing the road that serves it.
+  const out = outskirts(map, rng, lots, pads, roads, nodes, labels, nextSeed, h0, dryFlat, reserved);
+  const powerPad = out.power();
 
-  // ---- 5. Outskirts: the power station beyond the city, farmsteads round the fields.
-  placeOutskirts(map, rng, city, lots, pads, roads, nodes, labels, nextSeed, h0, dryFlat);
+  // ---- 4c'. The motorway's profile, bridges and interchange.
+  let motorway: Motorway | null = null;
+  if (mwPlan && mwLink) {
+    map.links.splice(map.links.indexOf(mwLink), 1);
+    motorway = finishMotorway(map, mwPlan, roads);
+    const ic = motorway.interchange;
+    labels.push({ text: 'City Interchange', sub: 'Motorway M1', x: ic.x, y: ic.y + 45, z: ic.z, kind: 'landmark' });
+  }
+
+  // ---- 4d. The railway: over the bridge, through the city on a viaduct, past each town's new station
+  // and off the map.
+  const cs = lots.find((l) => l.plan.civic === 'trainStation');
+  const central: P2 | null = cs ? [cs.matrix.elements[12] + cs.matrix.elements[0] * cs.plan.w / 2 + cs.matrix.elements[8] * cs.plan.d / 2, cs.matrix.elements[14] + cs.matrix.elements[2] * cs.plan.w / 2 + cs.matrix.elements[10] * cs.plan.d / 2] : null;
+  const railway = railEnds ? routeRailway(map, railEnds, railCity, bridge ?? null, labels, roads, nodes, central, [...(powerPad ? [powerPad] : []), ...reserved]) : null;
+
+  // ---- 5. Farmland: the farm sites filled with farms along farm tracks.
+  out.farms(railway);
+
+  // ---- 5b. Last check: a lot that ends up over a road (any road: streets, highways' joins, rural roads)
+  // is dropped, label and all.
+  {
+    const hit = segmentIndex(roads.filter((r) => !r.rail).map((r) => ({ ...r, hw: r.hw - 0.3 })));
+    const v = new THREE.Vector3();
+    for (let i = lots.length - 1; i >= 0; i--) {
+      const l = lots[i];
+      let bad = false;
+      const na = Math.max(10, Math.ceil(l.plan.w / 2));
+      const nb = Math.max(10, Math.ceil(l.plan.d / 2));
+      for (let ka = 0; ka <= na && !bad; ka++) {
+        for (let kb = 0; kb <= nb && !bad; kb++) {
+          v.set(l.plan.w * (0.02 + (0.96 * ka) / na), 0, l.plan.d * (0.02 + (0.96 * kb) / nb)).applyMatrix4(l.matrix);
+          if (hit(v.x, v.z, 0)) bad = true;
+        }
+      }
+      if (!bad) continue;
+      lots.splice(i, 1);
+      if (l.plan.label) {
+        const c = new THREE.Vector3(l.plan.w / 2, 0, l.plan.d / 2).applyMatrix4(l.matrix);
+        const k = labels.findIndex((lb) => lb.text === l.plan.label && Math.hypot(lb.x - c.x, lb.z - c.z) < 5);
+        if (k >= 0) labels.splice(k, 1);
+      }
+    }
+  }
 
   // ---- 6. Ground under everything built (hidden just below), trees cleared.
   for (const p of pads) {
@@ -1093,7 +1229,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     if (s.kind === 'farm' || s.kind === 'airport') continue;
     labels.push({ text: s.name, sub: s.kind === 'city' ? 'City' : s.kind === 'town' ? 'Town' : 'Island district', x: s.x, y: Math.max(0, hAt(s.x, s.z)) + 160, z: s.z, kind: 'site' });
   }
-  return { plan: planInfo, blocks: blockList, port: { cranes, ships }, airport, railway, lots, roads, nodes, pads, labels, trees: extraTrees, ms: performance.now() - t0 };
+  return { plan: planInfo, blocks: blockList, port: { cranes, ships, land: portLand }, airport, railway, motorway, lots, roads, nodes, pads, labels, trees: extraTrees, ms: performance.now() - t0 };
 }
 
 // ---------------------------------------------------------------- road shapes
@@ -1206,7 +1342,7 @@ function citySpecials(rng: RNG, c: P2, v: P2, along: P2, R: number, indSign: num
     return d;
   };
   const stationAt = rail.length > 3 ? rail[Math.min(rail.length - 1, 6)] : landing;
-  civic('trainStation', 'Central Station', all((x, z) => -railD(x, z) * 6, near(stationAt, 0.5), notInd));
+  civic('trainStation', 'Central Station', all((x, z) => -railD(x, z) * 6, near(stationAt, 0.5), notInd), { form: 'through' });
   hotel(rng.pick<HotelStyle>(['sail', 'skypark', 'archTwin']), 'Landmark Hotel', all(near(at(rng.range(-0.3, 0.3) * R, -R * 0.22), 1), notInd));
   hotel(rng.pick<HotelStyle>(['pyramid', 'cylinders', 'terraced']), 'Grand Hotel', all(pref(['cbd', 'inner']), near(at(rng.range(-0.3, 0.3) * R, R * 0.05)), notInd));
   const B = (p: P2) => at(p[0] * R, p[1] * R);
@@ -1266,21 +1402,26 @@ export function specialRange(p: LotPlan): [number, number, number, number] {
 
 // ---------------------------------------------------------------- outskirts
 
-function placeOutskirts(
-  map: TerrainMap, rng: RNG, city: Site, lots: CityLot[], pads: Pad[], roads: Road[], nodes: RoadNode[], labels: CityLabel[],
-  nextSeed: () => number, h0: (x: number, z: number) => number, dryFlat: (x: number, z: number) => boolean,
-): void {
+function outskirts(
+  map: TerrainMap, rng: RNG, lots: CityLot[], pads: Pad[], roads: Road[], nodes: RoadNode[], labels: CityLabel[],
+  nextSeed: () => number, h0: (x: number, z: number) => number, dryFlat: (x: number, z: number) => boolean, reserved: P2[][],
+): { power: () => P2[] | null; farms: (railway: Railway | null) => void } {
+  const city = map.sites.find((s) => s.kind === 'city')!;
   const occupied = (x: number, z: number, r: number) =>
     map.sites.some((s) => s.kind !== 'farm' && outlineDn(s, x, z) < 1.05) ||
     pads.some((p) => inPolyGrow(x, z, p.pts, r)) ||
+    reserved.some((p) => inPolyGrow(x, z, p, r)) ||
     map.lakes.some((l) => Math.hypot(l.x - x, l.z - z) < l.r * 1.6 + r) ||
     map.links.some((l) => l.pts.some((p) => Math.hypot(p.x - x, p.z - z) < r + l.width));
-  const standalone = (cx: number, cz: number, nx: number, nz: number, plan: LotPlan, site: number, label: string): boolean => {
+  /** A lot centred at (cx, cz) whose front faces -n; false if the ground won't take it. */
+  const standalone = (cx: number, cz: number, nx: number, nz: number, plan: LotPlan, site: number, label: string | null, extra?: (x: number, z: number) => boolean): boolean => {
     const t: P2 = [nz, -nx];
     const n: P2 = [nx, nz];
     const o: P2 = [cx - t[0] * plan.w * 0.5 - n[0] * plan.d * 0.5, cz - t[1] * plan.w * 0.5 - n[1] * plan.d * 0.5];
     const corners = rectAt(o, t, n, plan.w, plan.d);
-    for (const [x, z] of [...corners, [cx, cz] as P2]) if (!dryFlat(x, z) || occupied(x, z, 6)) return false;
+    const probe: P2[] = [...corners, [cx, cz]];
+    for (let a = 0.25; a < 1; a += 0.25) for (let b = 0.25; b < 1; b += 0.25) probe.push([o[0] + t[0] * plan.w * a + n[0] * plan.d * b, o[1] + t[1] * plan.w * a + n[1] * plan.d * b]);
+    for (const [x, z] of probe) if (!dryFlat(x, z) || occupied(x, z, 6) || extra?.(x, z)) return false;
     let top = -Infinity;
     let low = Infinity;
     for (const [x, z] of corners) {
@@ -1299,58 +1440,156 @@ function placeOutskirts(
         if (d < 30) map.heights[k] = map.heights[k] + (top - 0.05 - map.heights[k]) * smoothstep(30, 0, d);
       }
     });
-    labels.push({ text: label, sub: '', x: cx, y: top + 35, z: cz, kind: 'landmark' });
+    if (label) labels.push({ text: label, sub: '', x: cx, y: top + 35, z: cz, kind: 'landmark' });
     return true;
   };
-
-  const style = rng.weighted<PowerStyle>([['gas', 30], ['solar', 22], ['coal', 16], ['nuclear', 16], ['wind', 16]]);
-  const pr = POWER_LOTS[style];
-  const plan: LotPlan = { kind: 'power', power: style, w: rng.range(pr[0], pr[1]), d: rng.range(pr[2], pr[3]) };
-  const names: Record<PowerStyle, string> = { gas: 'Gas Power Station', solar: 'Solar Park', coal: 'Coal Power Station', nuclear: 'Nuclear Power Station', wind: 'Wind Farm' };
-  for (let attempt = 0; attempt < 500; attempt++) {
-    const a = rng.range(0, Math.PI * 2);
-    const d = city.r * rng.range(1.1, 1.8) + Math.max(plan.w, plan.d) / 2;
-    const cx = city.x + Math.cos(a) * d;
-    const cz = city.z + Math.sin(a) * d;
-    const nx = (cx - city.x) / d;
-    const nz = (cz - city.z) / d;
-    if (!standalone(cx, cz, nx, nz, plan, -1, names[style])) continue;
-    let best: RoadNode | null = null;
-    let bd = Infinity;
-    const fx = cx - nx * plan.d / 2;
-    const fz = cz - nz * plan.d / 2;
-    for (const n of nodes) {
-      const dd = Math.hypot(n.x - fx, n.z - fz);
-      if (dd < bd) {
-        bd = dd;
-        best = n;
+  const nearestNode = (x: number, z: number): { node: RoadNode | null; d: number } => {
+    let node: RoadNode | null = null;
+    let d = Infinity;
+    for (const nd of nodes) {
+      if (nd.rail) continue;
+      const dd = Math.hypot(nd.x - x, nd.z - z);
+      if (dd < d) {
+        d = dd;
+        node = nd;
       }
     }
-    if (best && bd < 900) {
-      const y1 = lots[lots.length - 1].matrix.elements[13];
-      roads.push({ ax: best.x, az: best.z, ay: best.y, bx: fx, bz: fz, by: y1, hw: 4, arterial: false });
-      gradeAlong(map, segPts(roads[roads.length - 1]), 8, false);
+    return { node, d };
+  };
+  const crossesMotorway = (a: { x: number; z: number }, b: { x: number; z: number }) =>
+    map.links.some((l) => l.kind === 'motorway' && l.pts.some((p, k) => k > 0 && segIntersects(a.x, a.z, b.x, b.z, l.pts[k - 1].x, l.pts[k - 1].z, p.x, p.z)));
+  /** A rural road in ~30 m pieces that follow the ground, graded in (never across the motorway). */
+  const ruralRoad = (a: { x: number; z: number; y: number }, b: { x: number; z: number; y: number }, hw: number, bridged = false) => {
+    if (!bridged && crossesMotorway(a, b)) return;
+    const L = Math.hypot(b.x - a.x, b.z - a.z);
+    const steps = Math.max(1, Math.round(L / 30));
+    let prev = a;
+    for (let k = 1; k <= steps; k++) {
+      const f = k / steps;
+      const x = a.x + (b.x - a.x) * f;
+      const z = a.z + (b.z - a.z) * f;
+      const y = k === steps ? b.y : Math.max(1.8, heightAt(map, x, z));
+      roads.push({ ax: prev.x, az: prev.z, ay: prev.y, bx: x, bz: z, by: y, hw, arterial: false });
+      gradeAlong(map, segPts(roads[roads.length - 1]), hw * 2, false);
+      prev = { x, z, y };
     }
-    break;
-  }
+  };
 
-  const farm = map.sites.find((s) => s.kind === 'farm');
-  if (farm) {
-    const n = 4 + Math.round(farm.r / 150);
-    const styles: FarmStyle[] = ['dairy', 'village', 'orchard', 'greenhouse', 'crop'];
-    const start = rng.range(0, Math.PI * 2);
-    let made = 0;
-    for (let k = 0; k < n * 4 && made < n; k++) {
-      const st = styles[(made + k) % styles.length];
-      const fr = FARM_LOTS[st];
-      const fp: LotPlan = { kind: 'farm', farm: st, w: rng.range(fr[0], fr[1]), d: rng.range(fr[2], fr[3]) };
-      const a = start + (k / (n * 2)) * Math.PI * 2 + rng.range(-0.1, 0.1);
-      const edge = farm.r * outlineScale(farm, a) + fp.d / 2 + 14;
-      const cx = farm.x + Math.cos(a) * edge;
-      const cz = farm.z + Math.sin(a) * edge;
-      if (standalone(cx, cz, Math.cos(a), Math.sin(a), fp, map.sites.indexOf(farm), st === 'village' ? 'Village' : `${st[0].toUpperCase()}${st.slice(1)} farm`)) made++;
+  const power = (): P2[] | null => {
+    const style = rng.weighted<PowerStyle>([['gas', 30], ['solar', 22], ['coal', 16], ['nuclear', 16], ['wind', 16]]);
+    const pr = POWER_LOTS[style];
+    const plan: LotPlan = { kind: 'power', power: style, w: rng.range(pr[0], pr[1]), d: rng.range(pr[2], pr[3]) };
+    const names: Record<PowerStyle, string> = { gas: 'Gas Power Station', solar: 'Solar Park', coal: 'Coal Power Station', nuclear: 'Nuclear Power Station', wind: 'Wind Farm' };
+    for (let attempt = 0; attempt < 600; attempt++) {
+      const a = rng.range(0, Math.PI * 2);
+      const d = city.r * rng.range(1.1, 1.8) + Math.max(plan.w, plan.d) / 2;
+      const cx = city.x + Math.cos(a) * d;
+      const cz = city.z + Math.sin(a) * d;
+      // The plant faces the junction that serves it, so its road comes straight to the gate and never
+      // crosses the site.
+      const { node, d: nd } = nearestNode(cx, cz);
+      if (!node || nd > 950 || nd < plan.d / 2 + 30) continue;
+      const nx = (cx - node.x) / nd;
+      const nz = (cz - node.z) / nd;
+      const gate = { x: cx - nx * (plan.d / 2 + 4), z: cz - nz * (plan.d / 2 + 4) };
+      // The road must stay on dry land and clear of everything else.
+      let ok = true;
+      for (let s = 25; s < nd - plan.d / 2 - 10 && ok; s += 15) {
+        const x = node.x + nx * s;
+        const z = node.z + nz * s;
+        if (h0(x, z) < 1.2 || map.water[sampleIndex(map, x, z)] !== 0 || pads.some((p) => inPolyGrow(x, z, p.pts, 5)) || map.sites.some((st) => st.kind === 'airport' && outlineDn(st, x, z) < 1.05)) ok = false;
+      }
+      if (!ok || !standalone(cx, cz, nx, nz, plan, -1, names[style])) continue;
+      const y1 = lots[lots.length - 1].matrix.elements[13];
+      ruralRoad({ x: node.x, z: node.z, y: node.y }, { x: gate.x, z: gate.z, y: y1 }, 4, true); // the motorway bridges it
+      return pads[pads.length - 1].pts;
     }
-  }
+    return null;
+  };
+
+  const farms = (railway: Railway | null): void => {
+    const styles: [FarmStyle, number][] = [['crop', 34], ['village', 24], ['dairy', 16], ['orchard', 14], ['greenhouse', 12]];
+    const railNear = (x: number, z: number, r: number) => !!railway && railway.line.some((p) => Math.abs(p.x - x) < r && Math.abs(p.z - z) < r && Math.hypot(p.x - x, p.z - z) < r);
+    const roadNear = (x: number, z: number, r: number) => roads.some((rd) => distSeg([x, z], [rd.ax, rd.az], [rd.bx, rd.bz]) < rd.hw + r);
+    for (const farm of map.sites) {
+      if (farm.kind !== 'farm') continue;
+      const site = map.sites.indexOf(farm);
+      const a = farm.fieldAngle ?? 0;
+      const U: P2 = [Math.cos(a), Math.sin(a)];
+      const Vv: P2 = [-Math.sin(a), Math.cos(a)];
+      // A grid of farms: rows of lots side by side (hedge gaps between), each row fronting a farm track.
+      const CW = 162;
+      const LD = 140;
+      const TRACK = 9;
+      const RP = LD + TRACK;
+      const ext = farm.r * 1.35;
+      const at = (u: number, v: number): P2 => [farm.x + U[0] * u + Vv[0] * v, farm.z + U[1] * u + Vv[1] * v];
+      const ku = Math.ceil(ext / CW);
+      const kv = Math.ceil(ext / RP);
+      const rowsUsed = new Map<number, number[]>();
+      const cols = new Map<number, number[]>();
+      let made = 0;
+      for (let j = -kv; j <= kv; j++) {
+        for (let i = -ku; i <= ku; i++) {
+          const u0 = i * CW;
+          const v0 = j * RP + TRACK;
+          const [cx, cz] = at(u0 + CW / 2, v0 + LD / 2);
+          if (outlineDn(farm, cx, cz) > 1.12) continue;
+          const st = rng.weighted<FarmStyle>(styles);
+          const fr = FARM_LOTS[st];
+          const fp: LotPlan = { kind: 'farm', farm: st, w: Math.min(fr[1], CW - 7), d: Math.min(fr[3], LD) };
+          // Front (-n) faces the row's track at the low-v side.
+          const ok = standalone(cx, cz, Vv[0], Vv[1], fp, site, null, (x, z) => railNear(x, z, 26) || roadNear(x, z, 8));
+          if (!ok) continue;
+          made++;
+          rowsUsed.set(j, [...(rowsUsed.get(j) ?? []), i]);
+          cols.set(i, [...(cols.get(i) ?? []), j]);
+        }
+      }
+      if (!made) continue;
+      labels.push({ text: farm.name, sub: 'Farmland', x: farm.x, y: Math.max(0, heightAt(map, farm.x, farm.z)) + 120, z: farm.z, kind: 'site' });
+      // Farm tracks in front of each row, and a spine track through the hedge gap nearest the middle.
+      const gy = (p: P2) => Math.max(1.8, heightAt(map, p[0], p[1]));
+      for (const [j, is] of rowsUsed) {
+        // One track per run of neighbouring farms (so a track never bridges a gap across a road).
+        is.sort((p, q) => p - q);
+        let r0 = is[0];
+        for (let k = 1; k <= is.length; k++) {
+          if (k < is.length && is[k] === is[k - 1] + 1) continue;
+          const v = j * RP + TRACK / 2;
+          const A = at(r0 * CW - 4, v);
+          const B = at(is[k - 1] * CW + CW + 4, v);
+          ruralRoad({ x: A[0], z: A[1], y: gy(A) }, { x: B[0], z: B[1], y: gy(B) }, 3);
+          if (k < is.length) r0 = is[k];
+        }
+      }
+      const rowKeys = [...rowsUsed.keys()];
+      let spineI = 0;
+      let bestCount = -1;
+      for (const [i, js] of cols) {
+        const score = js.length * 10 - Math.abs(i);
+        if (score > bestCount) {
+          bestCount = score;
+          spineI = i;
+        }
+      }
+      const jMin = Math.min(...rowKeys);
+      const jMax = Math.max(...rowKeys);
+      const su = spineI * CW - 3.5;
+      const S0 = at(su, jMin * RP + TRACK / 2);
+      const S1 = at(su, jMax * RP + TRACK / 2);
+      if (jMax > jMin) ruralRoad({ x: S0[0], z: S0[1], y: gy(S0) }, { x: S1[0], z: S1[1], y: gy(S1) }, 2.6);
+      // Out to the nearest junction of the road network.
+      const ends = [S0, S1];
+      let best: { from: P2; node: RoadNode; d: number } | null = null;
+      for (const e of ends) {
+        const { node, d } = nearestNode(e[0], e[1]);
+        if (node && (!best || d < best.d)) best = { from: e, node, d };
+      }
+      if (best && best.d < 900) ruralRoad({ x: best.from[0], z: best.from[1], y: gy(best.from) }, { x: best.node.x, z: best.node.z, y: best.node.y }, 3);
+    }
+  };
+  return { power, farms };
 }
 
 // ---------------------------------------------------------------- geometry helpers
@@ -1360,37 +1599,6 @@ function distSeg(p: P2, a: P2, b: P2): number {
   const dz = b[1] - a[1];
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)));
   return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t);
-}
-
-/**
- * Split a side street where it crosses the railway: most stop 4 m short on each side (so the dead ends
- * get pruned back to the previous junction), about one in three keeps a level crossing.
- */
-function splitAtRail(run: P2[], rails: P2[][], rng: RNG): P2[][] {
-  if (!rails.length) return [run];
-  const out: P2[][] = [];
-  let cur: P2[] = [run[0]];
-  for (let i = 0; i + 1 < run.length; i++) {
-    const a = run[i];
-    const b = run[i + 1];
-    const hits: number[] = [];
-    for (const r of rails) for (let k = 0; k + 1 < r.length; k++) {
-      const t = segCross(a, b, r[k], r[k + 1]);
-      if (t) hits.push(t[0]);
-    }
-    hits.sort((x, y) => x - y);
-    const L = dist(a, b);
-    for (const t of hits) {
-      if (rng.chance(0.35)) continue; // keep this crossing
-      const gap = 4 / Math.max(1, L);
-      cur.push(lerp(a, b, Math.max(0, t - gap)));
-      out.push(cur);
-      cur = [lerp(a, b, Math.min(1, t + gap))];
-    }
-    cur.push(b);
-  }
-  out.push(cur);
-  return out.filter((p) => p.length >= 2 && runLen(p) > 8);
 }
 
 /** Rotation that makes local -z point along `out` (x, z). */
@@ -1504,7 +1712,20 @@ function outlineScale(s: Site, a: number): number {
   return (r(i) * (1 - t) + r((i + 1) % n) * t) / s.r;
 }
 
+const BBOX = new WeakMap<P2[], [number, number, number, number]>();
 function inPolyGrow(x: number, z: number, p: P2[], grow: number): boolean {
+  let b = BBOX.get(p);
+  if (!b) {
+    b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [px, pz] of p) {
+      b[0] = Math.min(b[0], px);
+      b[1] = Math.min(b[1], pz);
+      b[2] = Math.max(b[2], px);
+      b[3] = Math.max(b[3], pz);
+    }
+    BBOX.set(p, b);
+  }
+  if (x < b[0] - grow || z < b[1] - grow || x > b[2] + grow || z > b[3] + grow) return false;
   return inPoly(x, z, p) || distToPoly(x, z, p) <= grow;
 }
 
@@ -1582,4 +1803,56 @@ function clearTrees(map: TerrainMap, pads: Pad[], roads: Road[]): void {
     keep.push(T[q], heightAt(map, T[q], T[q + 2]), T[q + 2], T[q + 3], T[q + 4]);
   }
   map.trees = new Float32Array(keep);
+}
+
+function segIntersects(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): boolean {
+  const d1 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx);
+  const d2 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
+  const d3 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  const d4 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+/** Points on a grid over a rectangle (its 4 corners in order), `n` x `n` including the edges. */
+function rectSamples(r: P2[] | Rect4, n: number): P2[] {
+  const q = r as P2[];
+  const out: P2[] = [];
+  for (let i = 0; i <= n; i++) {
+    for (let j = 0; j <= n; j++) {
+      const a = i / n;
+      const b = j / n;
+      const x0 = q[0][0] + (q[1][0] - q[0][0]) * a;
+      const z0 = q[0][1] + (q[1][1] - q[0][1]) * a;
+      const x1 = q[3][0] + (q[2][0] - q[3][0]) * a;
+      const z1 = q[3][1] + (q[2][1] - q[3][1]) * a;
+      out.push([x0 + (x1 - x0) * b, z0 + (z1 - z0) * b]);
+    }
+  }
+  return out;
+}
+
+/** A spatial index over road segments: (x, z, margin) -> is the point within a segment's half width + margin? */
+function segmentIndex(segs: { ax: number; az: number; bx: number; bz: number; hw: number }[]): (x: number, z: number, margin: number) => boolean {
+  const C = 50;
+  const hash = new Map<string, number[]>();
+  segs.forEach((sg, k) => {
+    const r = sg.hw + 6;
+    for (let x = Math.floor((Math.min(sg.ax, sg.bx) - r) / C); x <= Math.floor((Math.max(sg.ax, sg.bx) + r) / C); x++) {
+      for (let z = Math.floor((Math.min(sg.az, sg.bz) - r) / C); z <= Math.floor((Math.max(sg.az, sg.bz) + r) / C); z++) {
+        const key = `${x},${z}`;
+        const list = hash.get(key);
+        if (list) list.push(k);
+        else hash.set(key, [k]);
+      }
+    }
+  });
+  return (x, z, margin) => {
+    const list = hash.get(`${Math.floor(x / C)},${Math.floor(z / C)}`);
+    if (!list) return false;
+    for (const k of list) {
+      const sg = segs[k];
+      if (distSeg([x, z], [sg.ax, sg.az], [sg.bx, sg.bz]) < sg.hw + margin) return true;
+    }
+    return false;
+  };
 }
