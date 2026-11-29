@@ -829,13 +829,61 @@ The user's screenshot (seed 36079, old city) showed buildings standing on street
   - the strip mall no longer builds past the front of a shallow lot (its row is now shallower)
 - **Test:** a headless check builds every lot's model and tests its footprint against all road surfaces. It finds 0 buildings and 0 lots on roads on seed 36079 (radial, grid and old city) and on seeds 1 and 2. Before the fix it found 4 buildings and 14 lots on seed 36079. All landmarks are still placed.
 
+## Street life: cars and people in a blocky toy style (done)
+
+The user asked for cars and people on the streets in a blocky toy style (blocky, bright plastic), with animation, no collisions and a real traffic system. Cars should drive between proper places (a house to a building's car park) and come back, and the existing car models should be reused.
+
+- **Toy vehicles** (`src/buildings/mesher/toyMesher.ts`):
+  - Cars come in six types (sedan, hatchback, SUV, van, pickup, taxi): chunky bodies in bright plastic colours, round studs on the roofs, big tyres with white hubs, bumpers, and lamps that glow at night.
+  - Parked car props and the moving cars use the very same model. Car parks and driveways use the bright toy palette.
+  - Buses, trucks, ambulances, fire engines, garbage trucks and the trains get the same toy wheels and roof studs.
+- **Cars** (`src/city/traffic.ts`):
+  - **Who drives:** the moving cars are the city's parked driveway cars. Each is taken out of its house lot's model, so it's never drawn twice. It waits at home, drives to a free front-row stall in a shop's, office's or public building's car park, parks there for a while, drives back to its own driveway, and repeats. Some cars set off as the page opens.
+  - **Network:** streets, rural roads, the highways between the towns and the interchange overpass. Routes are by travel time (Dijkstra), with no U-turns and a small penalty for turns.
+  - **Driving:** right-hand traffic on lane lines and curves through junctions. Cars reverse out of driveways and stalls, and reverse back in where the car was parked facing the street.
+  - **No collisions:**
+    - Each car tests its own footprint along its path against every other car's footprint (a rectangle test, so angles are caught) and against people, and brakes so it never touches.
+    - Junctions are reserved: a car enters only when its way through doesn't come near another car that's in the junction, nothing is standing on its way, and there's room on the far side. Only the first car in a queue may claim a junction, and only one car at a time per exit lane.
+    - Junctions too close to wait between are claimed together. Signalised junctions run a two-phase cycle (green / amber / all-red), nearby signals run in step, and the lamps light up to match.
+    - A car only pulls out of a lot when the lane is clear.
+- **Pedestrians:**
+  - About 1,000 blocky toy figures (head with a face, hair, torso, swinging arms and legs) walk round the blocks on the sidewalks, keeping right.
+  - Now and then one crosses to the next block at a corner, waiting at the kerb until no car is near. Cars stop for people. People stop for moving cars and for each other, and let a waiting car go first after a moment.
+  - Walks that would stray onto a road are dropped.
+- **Layout fix found along the way:** a highway's join to a town now picks a junction it can reach without cutting across a block.
+- **Cost:** about 2 ms per traffic update at 30 updates a second (instanced meshes, a handful of draw calls). People more than 700 m from the camera are hidden, and parked cars are only rewritten when they stop.
+- **Testing:** a headless simulation over seeds 1–3 (15 minutes each, about 270–615 cars, 1,000+ people, 800+ trips) gave 0 car-to-car overlaps (rectangle test) and 0 people inside cars. The last-resort unjam (a car stuck for over two minutes out of sight is sent home) fired on 3–13 trips per run. Screenshots show the toy cars, figures and follow camera.
+- **City page:** a "🚗 cars and people" toggle; `?follow=car` / `?follow=person` chase the nearest moving car or walker; `?focus=traffic` looks at a busy junction; `?traffic=0` turns it off.
+
+## Toy-style trees, switchable (done)
+
+The user asked for "high texture" trees in the toy (Roblox-like) style, with a menu option to switch between them and the old ones.
+
+- **Switch:** "🌳 tree style" in the City menu (Classic / Toy), also `?treestyle=toy`; the Building Lab has the same switch. The terrain forests swap at once. The city's lots re-mesh in the background, nearest chunks first, with the old meshes staying up until their replacements are built (`CityChunks.remesh`, mesh generations per level).
+- **Lot trees** (`lotMesher.ts` `toyTreeMesh`, shared state in `src/render/treeStyle.ts`), in brighter plastic greens:
+  - broadleaf: a ringed trunk with a root flare, and a canopy of a big smooth ball plus three smaller balls in two tones
+  - conifer: three stacked cones and a ball tip
+  - palm: a segmented, ringed, leaning trunk, chunky drooping fronds and coconuts
+  - shrub: a ball cluster
+  - far LOD: low-poly balls; massing LOD: one round canopy
+- **Forests** (`src/render/toyForest.ts`): the same tree positions, sizes and per-tree tints. Generated textures: round plastic studs (highlight and shadow) over the leaves, planked bark with grain and knots on the trunks. Full ball-cluster trees within 320 m of the camera and a single textured ball or cone beyond, re-sorted as the camera moves (instanced: six draw calls per detail level).
+- **Cost:** near-detail lot meshes about 1.5x the classic triangles (2.2M vs 1.4M over 300 lots), far detail about +10 %. Forest far trees are about 45 triangles each (classic 30).
+- **Not yet checked on screen:** the dev server was stopped for low memory, so this round has only been typechecked, built and measured headlessly.
+
 ## Next
+- Check the toy trees on screen (built and measured headlessly only, see above), then frame-rate tuning on the real GPU now that the city, traffic and forests are all bigger.
+- Street life:
+  - buses on routes between the bus stops, delivery trucks to shops and the port
+  - traffic on the motorway and its ramps
+  - pedestrians going into buildings and stations
+  - the last few out-of-sight jams (the unjam valve fires on ~2-5 % of trips)
+- Toy style for the rest: aircraft, airport ground equipment, helicopters (and optionally the buildings).
 - Building types still open:
   - supertall landmark
   - small street extras: metro entrances, kiosks, billboards, graveyards as their own lots, telecom towers, chai stalls
-- Then the building systems:
+- Building systems:
   - B1: concave and irregular footprints, for the angled lots that real blocks produce
   - B6: realistic style switch
   - B7: third LOD
   - B8: stress test
-- Then the city itself, on the terrain: the sites are laid out (main city, two towns, farm, island district), highways and the bridge are in → street networks inside each site → blocks and lots → placing buildings → rail line over the bridge → traffic and pedestrians.
+- Known issue: generation isn't fully deterministic (the browser and Node lay out slightly different cities for the same seed).

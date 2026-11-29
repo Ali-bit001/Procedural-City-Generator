@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
@@ -157,6 +158,7 @@ const STREET_WORSHIP: WorshipStyle[] = ['localMosque', 'colonial', 'modernChurch
 const STREET_HOTEL: HotelStyle[] = ['business', 'motel'];
 const params = {
   seed: Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : 1337,
+  treeStyle: 'classic' as TreeStyle,
   type: (TYPES.find((t) => t === url.get('type')) ?? 'mixed street') as BuildingType,
   count: Number(url.get('lots')) || 16,
   houseStyle: 'mixed' as 'mixed' | HouseStyle,
@@ -197,6 +199,10 @@ const params = {
 const gui = new GUI({ title: 'Building Lab' });
 gui.add(params, 'seed', 1, 99999, 1).onFinishChange(regenerate);
 gui.add(params, 'newSeed').name('🎲 New seed');
+gui.add(params, 'treeStyle', { 'Classic (low-poly)': 'classic', 'Toy (blocky)': 'toy' }).name('🌳 tree style').onChange(() => {
+  setTreeStyle(params.treeStyle);
+  regenerate();
+});
 gui.add(params, 'type', TYPES).name('building type').onChange(regenerate);
 gui.add(params, 'count', 4, 60, 2).name('lots').onFinishChange(regenerate);
 gui.add(params, 'houseStyle', ['mixed', 'traditional', 'ranch', 'modern']).name('house style').onChange(regenerate);

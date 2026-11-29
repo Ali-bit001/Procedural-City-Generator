@@ -131,20 +131,45 @@ function wire(b: MeshBuilder, a: THREE.Vector3, c: THREE.Vector3): void {
 }
 
 /** Traffic lights at the junctions of main roads. */
-export function junctionSignals(b: MeshBuilder, n: RoadNode, incident: { dir: P2; hw: number }[]): void {
-  if (incident.length < 3 || Math.max(...incident.map((r) => r.hw)) < 5) return;
-  // One axis green, the other red: the first road and the ones (anti)parallel to it go green.
+/** A signal head: which phase group it shows (0 = the first road's axis, 1 = across it), its lamp centres. */
+export interface SignalHead {
+  group: 0 | 1;
+  red: THREE.Vector3;
+  amber: THREE.Vector3;
+  green: THREE.Vector3;
+  /** Rotation about y of the head (lamps face local -z). */
+  rot: number;
+}
+
+/** Is this junction signalised (3+ roads, at least one main road)? */
+export function signalised(incident: { dir: P2; hw: number }[]): boolean {
+  return incident.length >= 3 && Math.max(...incident.map((r) => r.hw)) >= 5;
+}
+
+/** The phase group of a road arriving at a junction along incident direction `dir`. */
+export function signalGroup(incident: { dir: P2; hw: number }[], dir: P2): 0 | 1 {
   const a0 = incident[0].dir;
+  return Math.abs(dir[0] * a0[0] + dir[1] * a0[1]) > 0.7 ? 0 : 1;
+}
+
+/**
+ * Traffic signals at junctions of main roads: a pole on the right of each approach (with a mast arm
+ * over wide roads) and a three-lamp head facing the oncoming traffic. The lamps are drawn unlit here;
+ * the traffic system lights them in its signal cycle (see signalHeads).
+ */
+export function junctionSignals(b: MeshBuilder, n: RoadNode, incident: { dir: P2; hw: number }[]): SignalHead[] {
+  if (!signalised(incident)) return [];
+  const heads: SignalHead[] = [];
   for (const r of incident) {
     const d = r.dir;
-    const green = Math.abs(d[0] * a0[0] + d[1] * a0[1]) > 0.7;
     // Traffic arrives heading t = -d; the pole stands on its right-hand side.
     const t: P2 = [-d[0], -d[1]];
     const right: P2 = [-t[1], t[0]];
     const dist = n.r + 2.2;
     const x = n.x + d[0] * dist + right[0] * (r.hw + 1.3);
     const z = n.z + d[1] * dist + right[1] * (r.hw + 1.3);
-    const F = new LocalFrame(b, x, n.y + 0.15, z, rotFromNormal(d[0], d[1]));
+    const rot = rotFromNormal(d[0], d[1]);
+    const F = new LocalFrame(b, x, n.y + 0.15, z, rot);
     F.box('solid', -0.09, 0, -0.09, 0.09, 4.6, 0.09, POLE);
     // Mast arm across wide roads, reaching towards the road centre (local +x once the head faces the
     // oncoming traffic along local -z).
@@ -154,13 +179,17 @@ export function junctionSignals(b: MeshBuilder, n: RoadNode, incident: { dir: P2
     const hx = lx;
     const hy = reach ? 3.3 : 2.6;
     F.box('solid', hx - 0.26, hy, -0.02, hx + 0.26, hy + 1.25, 0.3, DARKBOX);
-    F.box(green ? 'solid' : 'lamp', hx - 0.16, hy + 0.86, -0.07, hx + 0.16, hy + 1.16, -0.02, green ? OFF_RED : RED);
+    F.box('solid', hx - 0.16, hy + 0.86, -0.07, hx + 0.16, hy + 1.16, -0.02, OFF_RED);
     F.box('solid', hx - 0.16, hy + 0.48, -0.07, hx + 0.16, hy + 0.78, -0.02, OFF_AMBER);
-    F.box(green ? 'lamp' : 'solid', hx - 0.16, hy + 0.1, -0.07, hx + 0.16, hy + 0.4, -0.02, green ? GREEN : OFF_GREEN);
+    F.box('solid', hx - 0.16, hy + 0.1, -0.07, hx + 0.16, hy + 0.4, -0.02, OFF_GREEN);
     // Visors over each lamp.
     for (const yy of [hy + 1.16, hy + 0.78, hy + 0.4]) F.box('solid', hx - 0.2, yy, -0.3, hx + 0.2, yy + 0.04, -0.02, DARKBOX);
-    void AMBER;
+    heads.push({ group: signalGroup(incident, d), red: F.p(hx, hy + 1.01, -0.06), amber: F.p(hx, hy + 0.63, -0.06), green: F.p(hx, hy + 0.25, -0.06), rot });
   }
+  void RED;
+  void GREEN;
+  void AMBER;
+  return heads;
 }
 
 /** Incident road directions at each junction (matched by endpoint position). */

@@ -14,7 +14,7 @@ import type { CityMaterials } from '../render/materials';
 import { centroid, inset, type P2 } from './graph';
 import { STYLE_ID } from '../render/windowMaterial';
 import type { CityLayout, Pad, Road, RoadNode } from './layout';
-import { incidence, junctionSignals, nodeKey, padFurniture } from './furniture';
+import { incidence, junctionSignals, nodeKey, padFurniture, type SignalHead } from './furniture';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
@@ -32,6 +32,8 @@ export interface StreetScene {
   root: THREE.Group;
   /** Street furniture per chunk (hide beyond a few hundred metres). */
   furniture: { group: THREE.Group; centre: THREE.Vector3 }[];
+  /** Signalised junctions: node position and the signal heads (lit by the traffic system). */
+  signals: { x: number; z: number; heads: SignalHead[] }[];
 }
 
 export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize = 220): StreetScene {
@@ -52,7 +54,12 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
     return b;
   };
   const inc = incidence(layout.roads.filter((r) => !r.rail));
-  for (const n of layout.nodes) if (!n.rail) junctionSignals(furn(n.x, n.z), n, inc.get(nodeKey(n.x, n.z)) ?? []);
+  const signals: StreetScene['signals'] = [];
+  for (const n of layout.nodes) {
+    if (n.rail) continue;
+    const heads = junctionSignals(furn(n.x, n.z), n, inc.get(nodeKey(n.x, n.z)) ?? []);
+    if (heads.length) signals.push({ x: n.x, z: n.z, heads });
+  }
   for (const r of layout.roads) roadMesh(at((r.ax + r.bx) / 2, (r.az + r.bz) / 2), r);
   for (const n of layout.nodes) nodeMesh(at(n.x, n.z), n);
   for (const p of layout.pads) {
@@ -80,7 +87,7 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
     furniture.push({ group: g, centre: new THREE.Vector3((cx + 0.5) * chunkSize, 0, (cz + 0.5) * chunkSize) });
     root.add(g);
   }
-  return { root, furniture };
+  return { root, furniture, signals };
 }
 
 /** Point on a road at distance s from a, lateral offset `off` (+ = right of a->b), lifted by `lift`. */

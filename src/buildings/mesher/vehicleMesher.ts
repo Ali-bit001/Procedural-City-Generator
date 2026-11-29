@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, SHAPES, col } from './MeshBuilder';
+import { drawToyCar, toyTypeOf, TOY_CARS } from './toyMesher';
 import type { Prop } from '../spec';
 
 const DARK = col('#1e1f22');
@@ -40,19 +41,6 @@ export function carType(p: Prop): number {
   return 0;
 }
 
-/** Simple dimensions for far stand-ins: [half width, front z, rear z, body top, cabin z0, cabin z1, cabin top]. */
-const FAR: Record<number, [number, number, number, number, number, number, number]> = {
-  0: [0.88, -2.2, 2.2, 0.85, -0.75, 1.15, 1.38],
-  1: [0.86, -1.95, 1.95, 0.88, -0.6, 1.85, 1.45],
-  2: [0.92, -2.25, 2.25, 1.05, -0.8, 2.05, 1.7],
-  3: [0.9, -2.0, 2.0, 1.1, -0.6, 1.6, 1.75],
-  4: [0.92, -2.25, 2.25, 1.0, -0.9, 0.2, 1.6],
-  5: [0.9, -2.2, 2.2, 0.82, -1.1, 1.6, 1.38],
-  6: [0.76, -1.55, 1.55, 0.85, -0.5, 1.3, 1.4],
-  7: [0.92, -2.25, 2.25, 1.0, -1.3, 2.25, 1.95],
-  8: [0.7, -1.3, 1.25, 0.75, -0.9, 1.25, 1.75],
-  9: [0.92, -2.2, 2.2, 0.68, -0.3, 1.0, 1.08],
-};
 
 const SEAM = col('#26282c');
 const CHROME = col('#c9ccd1');
@@ -80,7 +68,13 @@ function lights(L: LocalFrame, hw: number, zf: number, zr: number, y: number): v
   L.box('solid', hw - 0.38, y, zr - 0.01, hw - 0.08, y + 0.12, zr + 0.01, TAIL);
 }
 
+/** Cars are drawn in the toy style (shared with the moving traffic): see toyMesher.ts. */
 export function drawCar(L: LocalFrame, p: Prop): void {
+  drawToyCar(L, toyTypeOf(carType(p), p.color), col(p.color));
+}
+
+/** The previous, realistic car bodies (kept for reference; no longer used). */
+export function drawCarRealistic(L: LocalFrame, p: Prop): void {
   const c = col(p.color);
   const t = carType(p);
   switch (t) {
@@ -204,7 +198,9 @@ export function drawCar(L: LocalFrame, p: Prop): void {
 
 /** Far stand-in: body + cabin boxes in the type's proportions (~24 triangles). */
 export function drawCarFar(L: LocalFrame, p: Prop): void {
-  const [hw, zf, zr, top, c0, c1, ct] = FAR[carType(p)] ?? FAR[0];
-  L.box('solid', -hw, 0.15, zf, hw, top, zr, col(p.color));
-  L.box('glass', -hw + 0.1, top, c0, hw - 0.1, ct, c1, GLASS);
+  const t = toyTypeOf(carType(p), p.color);
+  const d = TOY_CARS[t];
+  const top = t === 2 ? 1.2 : t === 3 || t === 4 ? 1.12 : 1.02;
+  L.box('solid', -d.hw, 0.15, d.zf, d.hw, top, d.zr, col(p.color));
+  L.box('glass', -d.hw + 0.14, top, t === 3 ? d.zf + 0.6 : -0.75, d.hw - 0.14, top + (t === 3 ? 1.0 : 0.72), t === 4 ? 0.3 : d.zr - 0.2, GLASS);
 }

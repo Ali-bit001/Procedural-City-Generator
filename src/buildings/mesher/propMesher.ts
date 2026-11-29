@@ -9,6 +9,7 @@ import { STYLE_ID } from '../../render/windowMaterial';
 import { drawSacred } from './sacredMesher';
 import { drawUtility } from './utilityMesher';
 import { doorMarks, drawCar, drawCarFar } from './vehicleMesher';
+import { toyStuds, toyWheel } from './toyMesher';
 
 const STEEL = col('#8a8f96');
 const DARK = col('#2a2a2a');
@@ -396,8 +397,9 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
       L.box('solid', -1.25, 0.6, -2.4, 1.25, 3.1, 0, c1); // cab
       L.box('glass', -1.15, 2.0, -2.45, 1.15, 2.9, -2.3, col('#1c2733'));
       L.box('solid', -1.3, 1.0, 0.2, 1.3, 4.0, len, c2); // trailer
+      toyStuds(L, -1.2, 1.2, 0.4, len - 0.2, 4.0, c2, 0.9);
       L.box('solid', -1.2, 0.4, -2.3, 1.2, 0.9, len - 0.2, DARK); // chassis
-      for (const z of [-1.6, len - 3.0, len - 1.6]) for (const x of [-1.05, 1.05]) L.shape('solid', SHAPES.cylLow, x, 0.5, z, 0.5, 0.35, 0.5, DARK, X);
+      for (const z of [-1.6, len - 3.0, len - 1.6]) for (const x of [-1.05, 1.05]) toyWheel(L, x, 0.55, z, 0.55, 0.35);
       doorMarks(L, 1.25, [-2.0, -0.6], [-0.8], 0.9, 2.9, 1.85);
       break;
     }
@@ -892,6 +894,7 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
     // ------------------------------------------------------------ civic: vehicles
     case 'ambulance': {
       L.box('solid', -1.05, 0.5, -1.0, 1.05, 2.9, 3.0, col('#f4f1ea'));
+      toyStuds(L, -0.95, 0.95, -0.3, 2.9, 2.9, col('#f4f1ea'), 0.7);
       L.box('solid', -1.0, 0.5, -2.6, 1.0, 2.1, -1.0, col('#f4f1ea'));
       L.box('glass', -0.95, 1.4, -2.65, 0.95, 2.05, -2.0, col('#1c2733'));
       L.box('solid', -1.07, 1.2, -2.6, 1.07, 1.5, 3.0, col('#c0392b'));
@@ -903,7 +906,7 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
       L.box('solid', 1.06, 1.6, 1.05, 1.08, 1.66, 1.25, col('#c9ccd1'));
       L.box('solid', -0.012, 0.6, 3.0, 0.012, 2.8, 3.012, col('#26282c')); // rear doors
       for (const x of [-0.18, 0.18]) L.box('solid', x - 0.1, 1.55, 3.0, x + 0.1, 1.6, 3.03, col('#c9ccd1'));
-      for (const z of [-1.8, 2.2]) for (const x of [-0.95, 0.95]) L.shape('solid', SHAPES.cylLow, x, 0.4, z, 0.4, 0.3, 0.4, DARK, X);
+      for (const z of [-1.8, 2.2]) for (const x of [-0.95, 0.95]) toyWheel(L, x, 0.44, z, 0.44, 0.3);
       break;
     }
     case 'fireTruck': {
@@ -921,13 +924,14 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
         L.box('solid', x - 0.01, 1.7, z, x + 0.01, 2.65, z + 1.3, col('#c9ccd1')); // locker shutter
         for (let y = 1.8; y < 2.6; y += 0.16) L.box('solid', x - 0.015, y, z + 0.02, x + 0.015, y + 0.02, z + 1.28, col('#9aa0a6'));
       }
-      for (const z of [-3.4, 2.0, 3.4]) for (const x of [-1.1, 1.1]) L.shape('solid', SHAPES.cylLow, x, 0.5, z, 0.5, 0.35, 0.5, DARK, X);
+      for (const z of [-3.4, 2.0, 3.4]) for (const x of [-1.1, 1.1]) toyWheel(L, x, 0.55, z, 0.55, 0.35);
       break;
     }
     case 'bus': {
       // Bus along local z, front at -z; windows band on both sides.
       const len = p.d ?? 11;
       L.box('solid', -1.25, 0.35, -len / 2, 1.25, 3.1, len / 2, c1);
+      toyStuds(L, -1.15, 1.15, -len / 2 + 0.3, len / 2 - 0.3, 3.1, c1, 0.9);
       L.box('glass', -1.27, 1.6, -len / 2 + 0.4, 1.27, 2.6, len / 2 - 0.6, col('#1c2733'));
       L.box('glass', -1.15, 1.2, -len / 2 - 0.02, 1.15, 2.7, -len / 2 + 0.1, col('#1c2733'));
       L.box('lamp', -0.9, 2.75, -len / 2 - 0.03, 0.9, 2.95, -len / 2, col('#ffcf6b')); // destination board
@@ -935,16 +939,17 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
         L.box('glass', 1.25, 0.45, z0, 1.275, 2.75, z0 + 1.2, col('#2b3a48'));
         for (const z of [z0, z0 + 0.6, z0 + 1.2]) L.box('solid', 1.268, 0.45, z - 0.025, 1.282, 2.75, z + 0.025, col('#3a3d40'));
       }
-      for (const z of [-len / 2 + 2, len / 2 - 2.5]) for (const x of [-1.1, 1.1]) L.shape('solid', SHAPES.cylLow, x, 0.5, z, 0.5, 0.3, 0.5, DARK, X);
+      for (const z of [-len / 2 + 2, len / 2 - 2.5]) for (const x of [-1.1, 1.1]) toyWheel(L, x, 0.55, z, 0.55, 0.3);
       break;
     }
     case 'garbageTruck': {
       L.box('solid', -1.2, 0.6, -4.2, 1.2, 3.0, -2.2, col('#f4f1ea'));
       L.box('glass', -1.1, 1.9, -4.25, 1.1, 2.8, -4.1, col('#1c2733'));
       L.box('solid', -1.25, 0.8, -2.1, 1.25, 3.4, 3.4, c1);
+      toyStuds(L, -1.15, 1.15, -2.0, 3.3, 3.4, c1, 0.8);
       L.box('solid', -1.15, 0.6, 3.4, 1.15, 3.0, 4.6, col('#5a5f66')); // rear hopper
       doorMarks(L, 1.2, [-3.8, -2.5], [-2.7], 0.9, 2.85, 1.8);
-      for (const z of [-3.2, 2.0, 3.2]) for (const x of [-1.05, 1.05]) L.shape('solid', SHAPES.cylLow, x, 0.5, z, 0.5, 0.35, 0.5, DARK, X);
+      for (const z of [-3.2, 2.0, 3.2]) for (const x of [-1.05, 1.05]) toyWheel(L, x, 0.55, z, 0.55, 0.35);
       break;
     }
     case 'bulldozer': {

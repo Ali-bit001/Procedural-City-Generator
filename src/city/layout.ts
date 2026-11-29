@@ -1088,15 +1088,20 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     while (pts.length > 2 && built(pts[0].x, pts[0].z)) pts = pts.slice(1);
     while (pts.length > 2 && built(pts[pts.length - 1].x, pts[pts.length - 1].z)) pts = pts.slice(0, -1);
     const join = (p: LinkPoint): LinkPoint[] => {
-      let best: RoadNode | null = null;
-      let bd = Infinity;
-      for (const n of nodes) {
-        const d = Math.hypot(n.x - p.x, n.z - p.z);
-        if (d < bd) {
-          bd = d;
-          best = n;
+      // The nearest junction the join can reach without cutting across a block.
+      const crosses = (n: RoadNode) => {
+        const L = Math.hypot(n.x - p.x, n.z - p.z);
+        for (let d = 8; d < L - 8; d += 4) {
+          const x = p.x + ((n.x - p.x) * d) / L;
+          const z = p.z + ((n.z - p.z) * d) / L;
+          if (pads.some((pd) => pd.street && inPolyGrow(x, z, pd.pts, 1))) return true;
         }
-      }
+        return false;
+      };
+      const cands = nodes.filter((n) => !n.rail).map((n) => ({ n, d: Math.hypot(n.x - p.x, n.z - p.z) })).filter((c) => c.d <= 500).sort((a, b) => a.d - b.d).slice(0, 16);
+      const pick = cands.find((c) => !crosses(c.n)) ?? cands[0];
+      const best = pick?.n ?? null;
+      const bd = pick?.d ?? Infinity;
       if (!best || bd > 500) return [];
       const out: LinkPoint[] = [];
       const steps = Math.max(1, Math.round(bd / 6));

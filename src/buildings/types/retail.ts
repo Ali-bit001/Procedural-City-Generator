@@ -51,7 +51,7 @@ const BRAND = ['#c0392b', '#1f6fb5', '#27ae60', '#f39c12', '#8e44ad', '#16a085',
 const SIGNS = ['#c0392b', '#1f6fb5', '#27ae60', '#f1c40f', '#ffffff', '#e67e22', '#8e44ad', '#16a085', '#2c3e50', '#e84393'];
 const STUCCO = ['#e8dcc4', '#d9cfba', '#efe6d2', '#cfc6b8', '#e6d3b3', '#d6d2c9', '#b98a6a'];
 const SA_WALLS = ['#efe8da', '#e8dcc0', '#f2efe6', '#d9cfba', '#cfd8d4', '#e6d3b3', '#d8e2e8', '#f0e0d0', '#e9d6c4', '#cfe0c8', '#f3dfa2'];
-const CAR_COLORS = ['#f2f2f0', '#c9ccd1', '#1e1f22', '#8e1c1c', '#1f3f73', '#5a5f66', '#2d4f3c', '#b8b2a2'];
+const CAR_COLORS = ['#e8352c', '#2f7de1', '#f5c21b', '#2fbf4f', '#ff8a1f', '#9b4dd6', '#f4f4f2', '#2a2b2e', '#1fc4c4', '#ff6fae']; // bright toy colours
 const ASPHALT = '#4f5257';
 
 export function generateRetail(spec: RetailSpec): HouseModel {

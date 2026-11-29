@@ -7,7 +7,8 @@
  * quads. Typically 30-150 triangles per building (vs ~500-3,600 for LOD 1).
  */
 import * as THREE from 'three';
-import { MeshBuilder, col } from './MeshBuilder';
+import { MeshBuilder, TEMPLATES, col } from './MeshBuilder';
+import { getTreeStyle, toyGreen } from '../../render/treeStyle';
 import { bowlMesh } from './bowlMesher';
 import { massTop, roofRise, type HouseModel, type Mass, type PolyMass } from '../spec';
 
@@ -48,13 +49,24 @@ export function buildMassingGeometry(model: HouseModel): MeshBuilder {
   for (const bw of model.bowls ?? []) bowlMesh(b, bw, 1);
   for (const m of model.masses) massBox(b, m, model.seed);
   // Trees as single low-poly crowns (8 triangles): suburbs read as leafy, not as bare boxes.
+  const toy = getTreeStyle() === 'toy';
   for (const t of model.trees) {
     if (t.kind === 'shrub') continue;
     const sc = t.scale;
+    if (toy) {
+      // A round canopy far away (20 triangles), in the toy greens.
+      const g = toyGreen(t.color);
+      if (t.kind === 'cone') b.geometry('solid', TEMPLATES.cone, new THREE.Matrix4().compose(V(t.x, 2.9 * sc, t.z), new THREE.Quaternion(), V(1.6 * sc, 3.8 * sc, 1.6 * sc)), g);
+      else b.geometry('solid', TEMPLATES.blob, new THREE.Matrix4().compose(V(t.x, (t.kind === 'palm' ? 6 : 3.4) * sc, t.z), new THREE.Quaternion(), V(1.9 * sc, 1.6 * sc, 1.9 * sc)), g);
+      continue;
+    }
     if (t.kind === 'cone') crown(b, t.x, 1.2 * sc, t.z, 1.3 * sc, 3.2 * sc, col(t.color));
     else crown(b, t.x, (t.kind === 'palm' ? 4.6 : 2.2) * sc, t.z, 1.8 * sc, 1.6 * sc, col(t.color));
   }
-  for (const x of model.streetTreeXs) crown(b, x, 2.4, -2.2, 1.7, 1.6, STREET_TREE);
+  for (const x of model.streetTreeXs) {
+    if (toy) b.geometry('solid', TEMPLATES.blob, new THREE.Matrix4().compose(V(x, 3.6, -2.2), new THREE.Quaternion(), V(1.9, 1.6, 1.9)), toyGreen('#5a8838'));
+    else crown(b, x, 2.4, -2.2, 1.7, 1.6, STREET_TREE);
+  }
   (model.polyMasses ?? []).forEach((pm, i) => polyPrism(b, pm, model.seed + i * 7919));
   return b;
 }

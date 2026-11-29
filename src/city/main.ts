@@ -26,6 +26,9 @@ import { buildRailway } from './railMesh';
 import { buildMotorway } from './motorwayMesh';
 import { TrainFleet } from './trains';
 import { AirTraffic } from './airTraffic';
+import { TrafficSystem } from './traffic';
+import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
+import { ToyForest } from '../render/toyForest';
 import { PLAN_NAMES, PLAN_TYPES } from './plans';
 import { drawZoningMap, zoningLegend } from './zoningMap';
 
@@ -83,7 +86,8 @@ const anim = new AnimationLayer();
 const helis = new HelicopterFleet();
 const trains = new TrainFleet();
 const air = new AirTraffic();
-scene.add(anim.root, helis.root, trains.root, air.root);
+const traffic = new TrafficSystem();
+scene.add(anim.root, helis.root, trains.root, air.root, traffic.root);
 const labels = new THREE.Group();
 scene.add(labels);
 
@@ -109,7 +113,9 @@ const params = {
   shadows: url.get('shadows') !== '0',
   labels: url.get('labels') !== '0',
   animate: url.get('animate') !== '0',
+  traffic: url.get('traffic') !== '0',
   trees: true,
+  treeStyle: (url.get('treestyle') === 'toy' ? 'toy' : 'classic') as TreeStyle,
   quality: (url.get('quality') as Quality) || 'balanced',
   nearDist: 280,
   farDist: 750,
@@ -132,6 +138,7 @@ gui.add(params, 'seed', 1, 99999, 1).onFinishChange(regenerate);
 gui.add(params, 'newSeed').name('🎲 New region');
 gui.add(params, 'plan', { 'auto (by seed)': 'auto', ...Object.fromEntries(PLAN_TYPES.map((t) => [PLAN_NAMES[t], t])) }).name('city plan').onChange(regenerate);
 gui.add(params, 'zoning').name('🗺 zoning map (M)').onChange(showZoning).listen();
+gui.add(params, 'treeStyle', { 'Classic (low-poly)': 'classic', 'Toy (blocky, studded)': 'toy' }).name('🌳 tree style').onChange(applyTreeStyle);
 const go = gui.addFolder('Go to');
 go.add(params, 'overview').name('↺ Overview');
 go.add(params, 'downtown').name('🏙 Downtown');
@@ -150,8 +157,12 @@ view.add(params, 'labels').onChange(() => {
   requestRender();
 });
 view.add(params, 'animate').name('▶ animations');
+view.add(params, 'traffic').name('🚗 cars and people').onChange(() => {
+  traffic.root.visible = params.traffic;
+  requestRender();
+});
 view.add(params, 'trees').onChange(() => {
-  if (terrain) terrain.trees.visible = params.trees;
+  showTrees();
   requestRender(true);
 });
 view.add(params, 'quality', ['low', 'balanced', 'high']).onChange(applyQuality);
@@ -163,6 +174,29 @@ view.close();
 const statsEl = document.createElement('div');
 statsEl.style.cssText = 'padding:6px 8px;font-size:11px;opacity:.85;line-height:1.5';
 gui.domElement.appendChild(statsEl);
+
+/** Terrain forests in the chosen style (the toy forest is built the first time it's needed). */
+let toyForest: ToyForest | null = null;
+function showTrees(): void {
+  if (!terrain || !map) return;
+  const toy = params.treeStyle === 'toy';
+  if (toy && !toyForest) {
+    toyForest = new ToyForest(map);
+    terrain.root.add(toyForest.root);
+    toyForest.update(camera.position, true);
+  }
+  terrain.trees.visible = params.trees && !toy;
+  if (toyForest) toyForest.root.visible = params.trees && toy;
+  requestRender(true);
+}
+
+/** Switch tree style: forests swap at once, the city's lots re-mesh in the background (nearest first). */
+function applyTreeStyle(): void {
+  setTreeStyle(params.treeStyle);
+  history.replaceState(null, '', `?seed=${params.seed}${params.plan !== 'auto' ? `&plan=${params.plan}` : ''}${params.treeStyle === 'toy' ? '&treestyle=toy' : ''}`);
+  chunks?.remesh();
+  showTrees();
+}
 
 function applyQuality(): void {
   const q = QUALITY[params.quality] ?? QUALITY.balanced;
@@ -232,9 +266,13 @@ const progressEl = document.getElementById('progress')!;
 function regenerate(): void {
   busy.style.display = 'block';
   setTimeout(() => {
-    history.replaceState(null, '', `?seed=${params.seed}${params.plan !== 'auto' ? `&plan=${params.plan}` : ''}`);
+    history.replaceState(null, '', `?seed=${params.seed}${params.plan !== 'auto' ? `&plan=${params.plan}` : ''}${params.treeStyle === 'toy' ? '&treestyle=toy' : ''}`);
     const t0 = performance.now();
     // Tear down the old region.
+    if (toyForest) {
+      toyForest.dispose();
+      toyForest = null;
+    }
     if (terrain) {
       scene.remove(terrain.root);
       terrain.dispose();
@@ -264,7 +302,7 @@ function regenerate(): void {
     terrain.root.traverse((o) => {
       if (o instanceof THREE.Mesh) o.receiveShadow = true;
     });
-    terrain.trees.visible = params.trees;
+    showTrees();
     scene.add(terrain.root);
     streetScene = buildStreets(layout, mats);
     streets = streetScene.root;
@@ -281,10 +319,15 @@ function regenerate(): void {
       trains.build(layout.railway, mats, params.seed);
     } else trains.dispose();
     scene.add(extras);
-    chunks = new CityChunks(mats, layout.lots, { waterTanks: 0.4, props: 1, cars: 0.5 });
+    setTreeStyle(params.treeStyle);
+    chunks = new CityChunks(mats, layout.lots, { waterTanks: 0.4, props: 1, cars: 0.85 });
     chunks.nearDist = params.nearDist;
     chunks.farDist = params.farDist;
     scene.add(chunks.root);
+    // Street life: the driveway cars become the moving cars (taken out of their lots' models before
+    // those are meshed), pedestrians on the sidewalks.
+    traffic.build({ layout, map, chunks, mats, signals: streetScene.signals, seed: params.seed });
+    traffic.root.visible = params.traffic;
     buildLabels(layout);
     const t3 = performance.now();
     genInfo = `terrain ${Math.round(t1 - t0)} ms · city plan ${Math.round(t2 - t1)} ms · meshes ${Math.round(t3 - t2)} ms<br>${PLAN_NAMES[layout.plan.type as keyof typeof PLAN_NAMES] ?? layout.plan.type} · ${layout.lots.length} lots · ${layout.roads.length} street segments`;
@@ -334,6 +377,10 @@ function focusPose(what: string | null): [THREE.Vector3, THREE.Vector3] | null {
     const st = layout.railway?.stations.find((s) => s.kind === (what === 'station' ? 'central' : 'town'));
     if (st) t = new THREE.Vector3(st.x, st.y, st.z);
     r = 150;
+  } else if (what === 'traffic') {
+    const c = map.sites.find((st) => st.kind === 'city')!;
+    t = traffic.busyJunction(c.x, c.z);
+    r = 70;
   } else if (what === 'interchange') {
     const ic = layout.motorway?.interchange;
     if (ic) {
@@ -652,6 +699,9 @@ let last = 0;
 let frames = 0;
 let fpsTime = 0;
 let animAccum = 0;
+const followKind = (url.get('follow') as 'car' | 'person' | null) ?? null;
+let followee: ReturnType<TrafficSystem['pick']> = null;
+let trafficAccum = 0;
 let lastTris = 0;
 let lastCalls = 0;
 let lastSunKey = '';
@@ -688,6 +738,7 @@ renderer.setAnimationLoop((time: number) => {
     }
   }
   if (terrain && moving) updateTerrainLod(terrain, camera.position, 700, 2400);
+  if (toyForest && toyForest.root.visible && toyForest.update(camera.position)) requestRender(true);
   // Street furniture only near the camera.
   if (streetScene && (moving || needsRender)) {
     const cam = new THREE.Vector3(camera.position.x, 0, camera.position.z);
@@ -696,14 +747,33 @@ renderer.setAnimationLoop((time: number) => {
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
-  if (params.animate && anim.count + helis.count + trains.count + air.count > 0) {
+  if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds > 0) {
     anim.update(dt);
     helis.update(dt);
     trains.update(dt);
     air.update(dt);
+    // Street life at up to 30 updates a second (it's the heaviest of the animations).
+    trafficAccum += dt;
+    if (params.traffic && trafficAccum >= 1 / 30) {
+      traffic.update(trafficAccum, camera.position);
+      trafficAccum = 0;
+    }
     animAccum += dt;
     if (animAccum >= 1 / 30) {
       animAccum = 0;
+      needsRender = true;
+    }
+  }
+  // ?follow=car|person: the camera chases the nearest car on the move (or person walking).
+  if (followKind && params.traffic) {
+    if (!followee || !followee.active()) followee = traffic.pick(followKind, controls.target.x, controls.target.z);
+    if (followee) {
+      const f = followee;
+      const back = followKind === 'car' ? 16 : 7;
+      const up = followKind === 'car' ? 7 : 3.2;
+      const want = new THREE.Vector3(f.x - f.hx * back, f.y + up, f.z - f.hz * back);
+      camera.position.lerp(want, Math.min(1, dt * 3));
+      controls.target.lerp(new THREE.Vector3(f.x, f.y + 1.2, f.z), Math.min(1, dt * 5));
       needsRender = true;
     }
   }
@@ -716,7 +786,10 @@ renderer.setAnimationLoop((time: number) => {
     if (h === 'anim') anim.root.visible = false;
     if (h === 'helis') helis.root.visible = false;
     if (h === 'air') air.root.visible = false;
-    if (h === 'trees' && terrain) terrain.trees.visible = false;
+    if (h === 'trees' && terrain) {
+      terrain.trees.visible = false;
+      if (toyForest) toyForest.root.visible = false;
+    }
     if (h === 'water' && terrain) terrain.water.visible = false;
   }
   if (needsRender) {
@@ -732,7 +805,7 @@ renderer.setAnimationLoop((time: number) => {
   fpsTime += dt;
   if (fpsTime >= 1) {
     const s = chunks?.stats();
-    statsEl.innerHTML = `${genInfo}<br>${s ? `${s.chunks} chunks · near ${s.levels[0]} / far ${s.levels[1]} / massing ${s.levels[2]}` : ''}<br>${frames ? Math.round(frames / fpsTime) + ' fps' : 'idle'} · ${lastCalls} draw calls · ${(lastTris / 1000).toFixed(0)}k tris${anim.count ? ` · ${anim.count} animated` : ''}${helis.count ? ` · ${helis.count} helicopters` : ''}`;
+    statsEl.innerHTML = `${genInfo}<br>${s ? `${s.chunks} chunks · near ${s.levels[0]} / far ${s.levels[1]} / massing ${s.levels[2]}` : ''}<br>${frames ? Math.round(frames / fpsTime) + ' fps' : 'idle'} · ${lastCalls} draw calls · ${(lastTris / 1000).toFixed(0)}k tris${anim.count ? ` · ${anim.count} animated` : ''}${helis.count ? ` · ${helis.count} helicopters` : ''} · ${traffic.count.cars} cars · ${traffic.count.peds} people`;
     frames = 0;
     fpsTime = 0;
   }

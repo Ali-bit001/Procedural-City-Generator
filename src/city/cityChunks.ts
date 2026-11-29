@@ -32,6 +32,8 @@ interface Chunk {
   box: THREE.Box3;
   lots: CityLotInstance[];
   levels: (THREE.Group | null)[];
+  /** The mesh generation each level was built at (see remesh). */
+  gens: number[];
   tris: number[];
   want: number;
   shown: number;
@@ -73,7 +75,7 @@ export class CityChunks {
       const key = `${Math.floor(p.x / chunkSize)},${Math.floor(p.z / chunkSize)}`;
       let ch = groups.get(key);
       if (!ch) {
-        ch = { key, centre: new THREE.Vector3(), box: new THREE.Box3(), lots: [], levels: [null, null, null], tris: [0, 0, 0], want: 2, shown: -1, dist: Infinity };
+        ch = { key, centre: new THREE.Vector3(), box: new THREE.Box3(), lots: [], levels: [null, null, null], gens: [0, 0, 0], tris: [0, 0, 0], want: 2, shown: -1, dist: Infinity };
         groups.set(key, ch);
       }
       const inst: CityLotInstance = { index, lot };
@@ -132,7 +134,15 @@ export class CityChunks {
         g.visible = false;
         if (j.level === 2) g.traverse((o) => o instanceof THREE.Mesh && (o.castShadow = false));
         this.root.add(g);
+        // Replacing an older build of this level (after a remesh): the old one goes now.
+        const old = j.chunk.levels[j.level];
+        if (old) {
+          old.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+          old.removeFromParent();
+          if (j.chunk.shown === j.level) j.chunk.shown = -1;
+        }
         j.chunk.levels[j.level] = g;
+        j.chunk.gens[j.level] = this.gen;
         j.chunk.tris[j.level] = j.builder.triangleCount;
         this.job = null;
         if (this.updateShown(j.chunk)) changed = true;
@@ -145,6 +155,13 @@ export class CityChunks {
     return new THREE.Matrix4().makeTranslation(-ch.centre.x, 0, -ch.centre.z);
   }
 
+  /** The model of lot `index`, generated now if it hasn't been yet (the traffic reads parked cars and car parks). */
+  ensureModel(index: number): HouseModel {
+    const inst = this.lots[index];
+    if (!inst.model) this.makeModel(inst);
+    return inst.model!;
+  }
+
   private makeModel(inst: CityLotInstance): void {
     inst.model = generateCityLot(inst.lot, this.details);
     // Safety net: a generator pushed outside its comfort zone can produce absurd geometry. Check the
@@ -152,6 +169,18 @@ export class CityChunks {
     if (!sane(inst.model)) inst.model = generateCityLot({ ...inst.lot, plan: { ...inst.lot.plan, kind: 'midrise', form: undefined, style: undefined } }, this.details);
     inst.bounds = lotBounds(inst.model, inst.lot.matrix);
     this.modelsLeft--;
+  }
+
+  private gen = 0;
+
+  /**
+   * Rebuild every chunk's meshes (after a change in how lots are meshed, e.g. the tree style). The levels
+   * on screen stay up until their replacements are built, nearest first; the hidden ones are dropped.
+   */
+  remesh(): void {
+    this.gen++;
+    this.job = null;
+    for (const ch of this.chunks) for (let l = 0; l < 3; l++) if (ch.levels[l] && ch.shown !== l && l !== 2) this.disposeLevel(ch, l);
   }
 
   /** Next level to build: massing everywhere first, then wanted levels, nearest chunks first. */
@@ -169,6 +198,23 @@ export class CityChunks {
         if (ch.want < 2 && !ch.levels[ch.want] && (!best || ch.dist < best.dist)) {
           best = ch;
           level = ch.want;
+        }
+      }
+    }
+    if (!best) {
+      // Out-of-date levels (after a remesh): the one on show first, nearest chunks first; then massing.
+      for (const ch of this.chunks) {
+        const l = ch.shown >= 0 ? ch.shown : 2;
+        if (ch.levels[l] && ch.gens[l] !== this.gen && (!best || ch.dist < best.dist)) {
+          best = ch;
+          level = l;
+        }
+      }
+      if (!best) for (const ch of this.chunks) {
+        if (ch.levels[2] && ch.gens[2] !== this.gen) {
+          best = ch;
+          level = 2;
+          break;
         }
       }
     }

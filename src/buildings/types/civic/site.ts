@@ -36,7 +36,7 @@ import type {
 
 const overlaps = (a: Rect, b: Rect, pad = 0) => a.x0 < b.x1 + pad && a.x1 > b.x0 - pad && a.z0 < b.z1 + pad && a.z1 > b.z0 - pad;
 
-export const CAR_COLORS = ['#f2f2f0', '#c9ccd1', '#1e1f22', '#8e1c1c', '#1f3f73', '#5a5f66', '#2d4f3c', '#b8b2a2'];
+export const CAR_COLORS = ['#e8352c', '#2f7de1', '#f5c21b', '#2fbf4f', '#ff8a1f', '#9b4dd6', '#f4f4f2', '#2a2b2e', '#1fc4c4', '#ff6fae']; // bright toy colours
 
 export interface WindowOpts {
   bay: number;

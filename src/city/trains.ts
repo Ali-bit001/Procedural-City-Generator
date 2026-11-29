@@ -13,6 +13,7 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, MeshBuilder, SHAPES, col } from '../buildings/mesher/MeshBuilder';
+import { toyStuds } from '../buildings/mesher/toyMesher';
 import type { CityMaterials } from '../render/materials';
 import type { Railway } from './railway';
 
@@ -65,6 +66,7 @@ function carriage(c1: string, c2: string, cab: 'front' | 'back' | 'none', pantog
   // Rounded roof: a low box and a crown.
   L.box('solid', -1.35, 4.0, z0 + 0.3, 1.35, 4.25, z1 - 0.3, roof);
   L.box('solid', -0.9, 4.25, z0 + 0.6, 0.9, 4.4, z1 - 0.6, roof);
+  toyStuds(L, -0.8, 0.8, z0 + 0.8, z1 - 0.8, 4.4, band, 0.9);
   if (pantograph) {
     L.box('solid', -0.5, 4.4, -2.2, 0.5, 4.6, -1.0, dark);
     L.beam('solid', [0, 4.6, -1.6], [0, 5.5, -2.6], 0.08, dark);
@@ -116,7 +118,7 @@ export class TrainFleet {
     this.len = rw.cum[rw.cum.length - 1];
     if (this.len < 2 * END_ZONE + 2 * SPAN) return;
     this.stops = rw.stations.map((st) => st.s).filter((s) => s > END_ZONE + SPAN && s < this.len - END_ZONE - SPAN);
-    const liveries: [string, string][] = [['#2f6b3a', '#e9e2c8'], ['#1f4f8a', '#e8ecef'], ['#9b2a25', '#efe7d6'], ['#3d3f45', '#e0b23a']];
+    const liveries: [string, string][] = [['#2fbf4f', '#f4f4f2'], ['#2f7de1', '#f4f4f2'], ['#e8352c', '#f5c21b'], ['#9b4dd6', '#f4f4f2']];
     const n = Math.max(2, Math.min(6, Math.floor(this.len / 2600)));
     for (let k = 0; k < n; k++) {
       const [c1, c2] = liveries[(seed + k) % liveries.length];

@@ -8,6 +8,7 @@
  */
 import * as THREE from 'three';
 import { FACE, LocalFrame, MeshBuilder, SHAPES, TEMPLATES, col, type BucketName } from './MeshBuilder';
+import { TOY_SHAPES, getTreeStyle, toyGreen } from '../../render/treeStyle';
 import { drawLight, drawLightFar, drawProp, drawPropFar } from './propMesher';
 import { courtMesh } from './courtMesher';
 import { plazaMesh, walkMesh, waterMesh } from './groundMesher';
@@ -678,6 +679,10 @@ function place(b: MeshBuilder, geom: THREE.BufferGeometry, x: number, y: number,
 }
 
 function treeMesh(b: MeshBuilder, t: Tree, lod: Lod): void {
+  if (getTreeStyle() === 'toy') {
+    toyTreeMesh(b, t, lod);
+    return;
+  }
   const s = t.scale;
   const leaf = col(t.color);
   const trunk = col(t.trunkColor);
@@ -715,5 +720,78 @@ function treeMesh(b: MeshBuilder, t: Tree, lod: Lod): void {
     b.box('solid', t.x - 0.12 * s, 0, t.z - 0.12 * s, t.x + 0.12 * s, 1.2 * s, t.z + 0.12 * s, trunk, FACE.PY);
     place(b, TEMPLATES.cone, t.x, 1.0 * s + 1.4 * s, t.z, 1.6 * s, 2.8 * s, 1.6 * s, t.rot, leaf);
     if (lod === 0) place(b, TEMPLATES.cone, t.x, 1.0 * s + 3.1 * s, t.z, 1.1 * s, 2.2 * s, 1.1 * s, t.rot + 0.4, leaf.clone().multiplyScalar(1.1));
+  }
+}
+
+/**
+ * Toy-style tree: a ringed trunk and a canopy of smooth balls in two or three tones (broadleaf), stacked
+ * cones with a ball on top (conifer), a segmented palm with drooping fronds and coconuts, a ball cluster
+ * (shrub). Far away (LOD 1) only the biggest pieces.
+ */
+function toyTreeMesh(b: MeshBuilder, t: Tree, lod: Lod): void {
+  const s = t.scale;
+  const leaf = toyGreen(t.color);
+  const light = leaf.clone().lerp(new THREE.Color('#d8ff9a'), 0.22);
+  const dark = leaf.clone().multiplyScalar(0.78);
+  const trunk = new THREE.Color('#7a4a26');
+  const ring = new THREE.Color('#5e381c');
+  const near = lod === 0;
+  const ball = near ? TOY_SHAPES.ball : TOY_SHAPES.ballLow;
+  const at = (dx: number, dz: number, a: number) => [t.x + Math.cos(t.rot + a) * dx - Math.sin(t.rot + a) * dz, t.z + Math.sin(t.rot + a) * dx + Math.cos(t.rot + a) * dz] as const;
+  if (t.kind === 'shrub') {
+    place(b, TOY_SHAPES.ballLow, t.x, 0.45 * s, t.z, 0.6 * s, 0.5 * s, 0.6 * s, t.rot, leaf);
+    if (near) {
+      const [x, z] = at(0.42 * s, 0, 0);
+      place(b, TOY_SHAPES.ballLow, x, 0.4 * s, z, 0.4 * s, 0.36 * s, 0.4 * s, 0, light);
+    }
+  } else if (t.kind === 'round') {
+    const th = 2.0 * s;
+    place(b, TOY_SHAPES.trunk, t.x, th / 2 + 0.2, t.z, 0.3 * s, th + 0.4, 0.3 * s, t.rot, trunk);
+    if (near) {
+      place(b, TOY_SHAPES.trunk, t.x, 0.12, t.z, 0.42 * s, 0.24, 0.42 * s, t.rot, ring); // root flare
+      place(b, TOY_SHAPES.trunk, t.x, 1.1 * s, t.z, 0.32 * s, 0.1, 0.32 * s, 0, ring);
+    }
+    const cy = th + 1.35 * s;
+    place(b, ball, t.x, cy, t.z, 1.75 * s, 1.55 * s, 1.75 * s, t.rot, leaf);
+    if (near) {
+      for (let k = 0; k < 3; k++) {
+        const [x, z] = at(1.15 * s, 0, (k / 3) * Math.PI * 2 + 0.4);
+        place(b, ball, x, cy - 0.1 * s + (k % 2) * 0.55 * s, z, 1.08 * s, 0.98 * s, 1.08 * s, 0, k === 1 ? light : dark);
+      }
+    }
+  } else if (t.kind === 'palm') {
+    // Segmented trunk leaning a little, rings between segments, fronds and coconuts.
+    const segs = 6;
+    let px = t.x;
+    let pz = t.z;
+    const lean: [number, number] = [Math.cos(t.rot) * 0.1 * s, Math.sin(t.rot) * 0.1 * s];
+    for (let k = 0; k < segs; k++) {
+      const y = (k + 0.5) * 1.08 * s;
+      place(b, TOY_SHAPES.trunk, px, y, pz, (0.3 - k * 0.018) * s, 1.0 * s, (0.3 - k * 0.018) * s, 0, k % 2 ? trunk : ring);
+      px += lean[0] * (k + 1) * 0.35;
+      pz += lean[1] * (k + 1) * 0.35;
+    }
+    const topY = segs * 1.08 * s;
+    const L = new LocalFrame(b, px, topY, pz, t.rot);
+    const n = near ? 8 : 5;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const cx = Math.cos(a);
+      const cz = Math.sin(a);
+      const mid: [number, number, number] = [cx * 1.6 * s, 0.45 * s, cz * 1.6 * s];
+      const tip: [number, number, number] = [cx * 3.0 * s, -1.0 * s, cz * 3.0 * s];
+      L.beam('solid', [0, 0, 0], mid, 0.42 * s, k % 2 ? leaf : light);
+      L.beam('solid', mid, tip, 0.32 * s, k % 2 ? dark : leaf);
+    }
+    if (near) for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI * 2;
+      place(b, ball, px + Math.cos(a) * 0.3 * s, topY - 0.3 * s, pz + Math.sin(a) * 0.3 * s, 0.22 * s, 0.22 * s, 0.22 * s, 0, new THREE.Color('#6b4a2a'));
+    }
+  } else {
+    // Conifer: three stacked cones and a ball on top.
+    place(b, TOY_SHAPES.trunk, t.x, 0.6 * s, t.z, 0.26 * s, 1.2 * s, 0.26 * s, t.rot, trunk);
+    const tiers = near ? [[1.75, 2.2, 1.0], [1.35, 1.9, 2.4], [0.95, 1.6, 3.6]] : [[1.7, 2.6, 1.1], [1.1, 2.2, 2.8]];
+    tiers.forEach(([r, h, y], k) => place(b, TOY_SHAPES.cone, t.x, y * s + (h * s) / 2, t.z, r * s, h * s, r * s, t.rot + k, k % 2 ? light : leaf));
+    if (near) place(b, ball, t.x, 5.35 * s, t.z, 0.28 * s, 0.28 * s, 0.28 * s, 0, light);
   }
 }
