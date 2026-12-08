@@ -870,6 +870,48 @@ The user asked for "high texture" trees in the toy (Roblox-like) style, with a m
 - **Cost:** near-detail lot meshes about 1.5x the classic triangles (2.2M vs 1.4M over 300 lots), far detail about +10 %. Forest far trees are about 45 triangles each (classic 30).
 - **Not yet checked on screen:** the dev server was stopped for low memory, so this round has only been typechecked, built and measured headlessly.
 
+## Port connection and stray road loops (done)
+
+The user found ports that weren't connected to the main city, and small road loops that only joined themselves.
+
+- **Port** (`layout.ts`, step 4'): now placed after the highways are joined to the towns, so it can find the main road network (`mainNetwork`: the largest connected street network, counting the highway links as joins).
+  - It looks at up to 8 junctions of the main network within 1.1 km, at three port sizes.
+  - The access road may not cross another road or a block, run over open water, or climb onto high ground.
+  - The terminal itself must not cover any road.
+  - Over 40 seeds every port is connected, with 0 road crossings and 0 lots on roads. Seed 2644 still has no port (as before).
+- **Stray loops** (`joinNetwork`): after a town's streets are built, each piece of road cut off from the rest is joined back by the shortest usable route (up to 600 m) or dropped. Blocks served only by a dropped piece go with it.
+- **Still open:** the island's streets can't be reached by cars over the bridge.
+
+## A livelier city: Starlight Square, billboards and the sky (done)
+
+The user asked to make the city feel much more alive, with screens and billboards like New York's Times Square.
+
+- **Starlight Square** (`src/city/cityLife.ts`): the busiest downtown junction gets a label and up to about 50 screens.
+  - The screens go on the fronts of the buildings within 120 m, and on the side walls of corner buildings that face a street.
+  - Screen types:
+    - wide and tall LED screens playing a playlist of ads with slide transitions
+    - scrolling news tickers
+    - vertical signs on building corners (one per corner)
+    - printed billboards
+  - **Walls:** stacked volumes (a podium and tower, or a tower built slab by slab) are merged into one tall wall, and walls that overlap in one plane are thinned to one. This keeps screens from overlapping and flickering. Screens stand clear of balconies and fire escapes on dark bezels.
+  - **Searchlights:** 4 sweep the sky from the tallest buildings at night.
+  - **Crowds:** people look up, take photos, wave, chat in groups, cheer and wait at the kerb. Food carts have striped umbrellas and a vendor. They use the toy figures, now shared in `src/city/toyPeople.ts`.
+- **Across the city:**
+  - billboards on V-shaped poles along the highways and the motorway
+  - rooftop billboards on flat roofs, most in the CBD (some LED)
+- **Sky:**
+  - a blimp with its own LED screens circling the city
+  - flocks of birds with flapping wings
+  - hot-air balloons with burner flames out beyond the edge of town
+- **Ads** (`src/render/adAtlas.ts`): made-up brands and headlines drawn on canvas atlases (16 landscape, 16 portrait, a ticker strip). The shaders work in linear colour, and each screen's ad number is a `flat` varying. An interpolated ad number had made screens speckle, with each triangle showing a different ad.
+  - LED screens get a pixel grid that fades out where it would shimmer.
+  - Screens glow at night.
+- **Cost:** 40–100 ms to build, about 50–70k triangles, a handful of instanced draw calls.
+- **City page:**
+  - a "✨ screens, billboards, sky" toggle (`?life=0` turns it off)
+  - `?focus=square`, `?focus=billboard` and `?focus=blimp` fly the camera to each
+- **Known:** at night a light-coloured ad right in front of the camera can look washed out by the bloom.
+
 ## Next
 - Check the toy trees on screen (built and measured headlessly only, see above), then frame-rate tuning on the real GPU now that the city, traffic and forests are all bigger.
 - Street life:
@@ -877,10 +919,11 @@ The user asked for "high texture" trees in the toy (Roblox-like) style, with a m
   - traffic on the motorway and its ramps
   - pedestrians going into buildings and stations
   - the last few out-of-sight jams (the unjam valve fires on ~2-5 % of trips)
+- City life: animated screens in other town centres, night-time crowds, street performers, the island reachable by car.
 - Toy style for the rest: aircraft, airport ground equipment, helicopters (and optionally the buildings).
 - Building types still open:
   - supertall landmark
-  - small street extras: metro entrances, kiosks, billboards, graveyards as their own lots, telecom towers, chai stalls
+  - small street extras: metro entrances, kiosks, graveyards as their own lots, telecom towers, chai stalls
 - Building systems:
   - B1: concave and irregular footprints, for the angled lots that real blocks produce
   - B6: realistic style switch

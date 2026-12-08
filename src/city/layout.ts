@@ -438,126 +438,6 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
   // ---- 3. Networks, blocks and lots per site.
   for (const cfg of cfgs) buildSite(cfg);
 
-  // ---- 3b. The port: a container terminal built out into the water off the port district (berths and
-  // ship-to-shore cranes on both sides where the water allows, ships alongside), joined to the city by
-  // reclaimed land carrying the access road, a gate complex, a truck park and an empty-container depot.
-  const cranes: Crane[] = [];
-  const ships: Ship[] = [];
-  const portLand: PortLand[] = [];
-  {
-    const cfg = cfgs.find((c) => c.site === cityIdx);
-    if (cfg) {
-      const v = cfg.v;
-      const along: P2 = [v[1], -v[0]];
-      let done = false;
-      for (const [W, L] of [[150, 300], [120, 260], [90, 220]] as [number, number][]) {
-        for (const strict of [true, false]) {
-          for (let u = -cfg.R * 1.6; u <= cfg.R * 1.6 && !done; u += 30) {
-            // March seaward from inland to the coast.
-            let coast: P2 | null = null;
-            for (let w = cfg.R * 0.8; w > -cfg.R * 1.2; w -= 6) {
-              const x = cfg.c[0] + along[0] * u + v[0] * w;
-              const z = cfg.c[1] + along[1] * u + v[1] * w;
-              if (h0(x, z) < 0) {
-                coast = [x + v[0] * 6, z + v[1] * 6];
-                break;
-              }
-            }
-            if (!coast) continue;
-            const inland: P2 = [coast[0] + v[0] * 60, coast[1] + v[1] * 60];
-            const d = cfg.district(inland[0], inland[1]);
-            if (strict ? d !== 'port' && d !== 'industrial' : d === 'cbd' || d === 'oldtown' || d === 'elite') continue;
-            const n: P2 = [-v[0], -v[1]]; // seaward
-            const t: P2 = [n[1], -n[0]];
-            const o: P2 = [coast[0] - n[0] * 25 - t[0] * W / 2, coast[1] - n[1] * 25 - t[1] * W / 2];
-            let wet = 0;
-            let tests = 0;
-            let bad = false;
-            for (let a = 0.1; a < 1; a += 0.2) {
-              for (let c = 0.25; c < 1; c += 0.15) {
-                const x = o[0] + t[0] * W * a + n[0] * L * c;
-                const z = o[1] + t[1] * W * a + n[1] * L * c;
-                tests++;
-                if (h0(x, z) < -1.5) wet++;
-                if (nearBridge(x, z, 70) || map.islands.some((i) => Math.hypot(i.x - x, i.z - z) < i.r * 1.4 + 60)) bad = true;
-              }
-            }
-            if (bad || wet < tests * (strict ? 0.7 : 0.5)) continue;
-            // Berths: each side with deep water along it gets cranes and a ship.
-            const berths = [-1, 1].filter((side) => {
-              for (let c = 0.3; c < 1; c += 0.15) {
-                const x = o[0] + t[0] * (W / 2 + side * (W / 2 + 22)) + n[0] * L * c;
-                const z = o[1] + t[1] * (W / 2 + side * (W / 2 + 22)) + n[1] * L * c;
-                if (h0(x, z) > -3 || nearBridge(x, z, 60)) return false;
-              }
-              return true;
-            });
-            if (!berths.length) continue;
-            done = true;
-            const top = 3.2;
-            const P = rectAt(o, t, n, W, L) as P2[];
-            pads.push({ pts: polyArea(P) > 0 ? P : P.slice().reverse(), top, bottom: -16, inner: '#a9a59c', street: false, district: 'port' });
-            blockList.push({ pts: P.slice(), district: 'port' });
-            // The container yard covers the terminal, its gate facing the land.
-            const lo: P2 = [o[0] + t[0] * 4 + n[0] * 2, o[1] + t[1] * 4 + n[1] * 2];
-            lots.push({ plan: { kind: 'port', w: W - 8, d: L - 6, label: 'Container Terminal' }, seed: nextSeed(), matrix: lotMatrix(lo, t, top - 0.01), district: 'port', site: cityIdx });
-            labels.push({ text: 'Container Terminal', sub: '', x: coast[0] + n[0] * L * 0.5, y: top + 60, z: coast[1] + n[1] * L * 0.5, kind: 'landmark' });
-            const craneColor = rng.pick(['#c0392b', '#1f6fb5', '#e0e0e0', '#d4a017']);
-            for (const side of berths) {
-              const edgeOff = side > 0 ? W - 1 : 1;
-              const out: P2 = [t[0] * side, t[1] * side];
-              for (let c = 50; c < L - 20; c += 48) cranes.push({ x: o[0] + t[0] * edgeOff + n[0] * c, z: o[1] + t[1] * edgeOff + n[1] * c, y: top, rot: rotFromOut(out), color: craneColor });
-              const len = Math.min(L * 0.85, 230);
-              const beam = len > 200 ? 34 : 28;
-              const cx = o[0] + t[0] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[0] * (L * 0.55);
-              const cz = o[1] + t[1] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[1] * (L * 0.55);
-              ships.push({ x: cx, z: cz, rot: Math.atan2(n[0], n[1]), len, beam, seed: nextSeed() });
-            }
-            // Landside: reclaimed land from the terminal's gate to the nearest junction, carrying the road.
-            const gate: P2 = [coast[0] - n[0] * 25, coast[1] - n[1] * 25];
-            let best: RoadNode | null = null;
-            let bd = Infinity;
-            for (const nd of nodes) {
-              if (nd.rail) continue;
-              const dd = Math.hypot(nd.x - gate[0], nd.z - gate[1]);
-              if (dd < bd) {
-                bd = dd;
-                best = nd;
-              }
-            }
-            if (!best || bd > 900) break;
-            const g = norm([best.x - gate[0], best.z - gate[1]]);
-            const side: P2 = [-g[1], g[0]];
-            const landLen = Math.max(0, bd - 14);
-            const LW = 34; // half width of the reclaimed strip
-            if (landLen > 30) {
-              const A: P2 = [gate[0] + side[0] * LW, gate[1] + side[1] * LW];
-              const B: P2 = [gate[0] - side[0] * LW, gate[1] - side[1] * LW];
-              const strip: P2[] = [A, [A[0] + g[0] * landLen, A[1] + g[1] * landLen], [B[0] + g[0] * landLen, B[1] + g[1] * landLen], B];
-              const stripPts = polyArea(strip) > 0 ? strip : strip.slice().reverse();
-              const sc = centroid(stripPts);
-              forDisc(map, sc[0], sc[1], landLen / 2 + LW + 40, (k, x, z) => {
-                if (inPoly(x, z, stripPts)) map.heights[k] = top - 0.4;
-                else {
-                  const dd = distToPoly(x, z, stripPts);
-                  if (dd < 30 && !pads.some((pd) => pd.street && inPolyGrow(x, z, pd.pts, 2))) map.heights[k] = map.heights[k] + (top - 0.45 - map.heights[k]) * smoothstep(30, 0, dd);
-                }
-              });
-              pads.push({ pts: stripPts, top: top - 0.05, bottom: -16, inner: '#8f8c86', street: false, district: 'port' });
-              blockList.push({ pts: stripPts.slice(), district: 'port' });
-              portLand.push({ x: gate[0], z: gate[1], y: top - 0.05, rot: Math.atan2(g[0], g[1]), len: landLen, w: LW, roadHw: 6, seed: nextSeed() });
-            }
-            const end: P2 = [gate[0] + g[0] * landLen, gate[1] + g[1] * landLen];
-            roads.push({ ax: gate[0], az: gate[1], ay: top, bx: end[0], bz: end[1], by: top, hw: 6, arterial: true });
-            roads.push({ ax: end[0], az: end[1], ay: top, bx: best.x, bz: best.z, by: best.y, hw: 6, arterial: true });
-          }
-          if (done) break;
-        }
-        if (done) break;
-      }
-    }
-  }
-
   function buildSite(cfg: SiteCfg): void {
     // Main roads, cut to valid ground.
     const majorRuns: Major[] = [];
@@ -704,7 +584,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     // Blocks: the faces, inset to the curb line.
     const faces = g.faces();
     const keptEdges = new Set<number>();
-    const blocks: { curb: P2[]; zone: P2[] | null; district: District; nodes: number[]; hws: number[]; rails: boolean[]; beltOuter: P2[] | null }[] = [];
+    let blocks: { curb: P2[]; zone: P2[] | null; district: District; nodes: number[]; edges: number[]; hws: number[]; rails: boolean[]; beltOuter: P2[] | null }[] = [];
     for (const f of faces) {
       if (f.area < 150 || f.area > 400000) continue;
       const raw = f.nodes.map((n) => g.nodes[n]);
@@ -741,8 +621,13 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       const zone = inset(curb, SIDEWALK);
       for (const e of f.edges) keptEdges.add(e);
       const beltOuter = hasBelt ? inset(simp.pts, hws) : null;
-      blocks.push({ curb, zone, district: cfg.district(c[0], c[1]), nodes: f.nodes, hws, rails, beltOuter });
+      blocks.push({ curb, zone, district: cfg.district(c[0], c[1]), nodes: f.nodes, edges: f.edges, hws, rails, beltOuter });
     }
+    // One street network per site. Dropped faces (over water, too steep, too big) can leave a stretch of
+    // streets cut off from the rest: join it back along the shortest way of dropped streets over valid
+    // ground, or, with no way back, drop it with the blocks only it serves (a loop of road going nowhere).
+    const cut = joinNetwork(g, keptEdges, (x, z) => cfg.valid(x, z));
+    if (cut.size) blocks = blocks.filter((b) => b.edges.some((e) => !g.edges[e].rail && keptEdges.has(e)));
 
     // Roads that border a kept block, with heights; junction discs.
     const nodeY = new Map<number, number>();
@@ -1133,6 +1018,171 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     }
     l.pts = pts;
     gradeAlong(map, pts, l.width);
+  }
+
+  // ---- 4'. The port: a container terminal built out into the water off the port district (berths and
+  // ship-to-shore cranes on both sides where the water allows, ships alongside), joined to the city by
+  // reclaimed land carrying the access road, a gate complex, a truck park and an empty-container depot.
+  // Placed once the highways join the streets, so its road joins the network they make.
+  const cranes: Crane[] = [];
+  const ships: Ship[] = [];
+  const portLand: PortLand[] = [];
+  {
+    const cfg = cfgs.find((c) => c.site === cityIdx);
+    if (cfg) {
+      const v = cfg.v;
+      const along: P2 = [v[1], -v[0]];
+      // The port road joins the main road network: the biggest connected set of streets, never a cut-off
+      // fragment (a stretch of coast road the water split off, a stray loop) that would leave the port
+      // reachable only from itself.
+      const street = roads.filter((r) => !r.rail);
+      const mainNodes = mainNetwork(street, nodes, map.links);
+      const onRoad = segmentIndex([
+        ...street,
+        ...map.links.filter((l) => l.kind === 'highway').flatMap((l) => l.pts.slice(1).map((q, i) => ({ ax: l.pts[i].x, az: l.pts[i].z, bx: q.x, bz: q.z, hw: l.width / 2 }))),
+      ]);
+      const streetPads = pads.filter((pd) => pd.street);
+      const inStreetPad = (x: number, z: number, g: number) => streetPads.some((pd) => inPolyGrow(x, z, pd.pts, g));
+      const LW = 34; // half width of the reclaimed strip
+      /**
+       * The access route from the gate to a junction: reclaimed land (the strip) from the gate until it
+       * would meet the blocks round the junction, then a short road over dry ground. Null if the way
+       * crosses blocks, other roads, high ground or the bridge, or the last stretch would be over water.
+       */
+      const accessTo = (gate: P2, nd: RoadNode): { g: P2; landLen: number } | null => {
+        const D = Math.hypot(nd.x - gate[0], nd.z - gate[1]);
+        const g: P2 = [(nd.x - gate[0]) / D, (nd.z - gate[1]) / D];
+        const side: P2 = [-g[1], g[0]];
+        let landLen = -1;
+        for (let s = 0; s <= D; s += 5) {
+          const x = gate[0] + g[0] * s;
+          const z = gate[1] + g[1] * s;
+          const toNode = D - s;
+          if (toNode > nd.r + 10 && (onRoad(x, z, 4) || inStreetPad(x, z, 3))) return null;
+          if (nearBridge(x, z, 40)) return null;
+          if (landLen < 0) {
+            // The strip ends where it would run into blocks (its sides included) or reaches the junction.
+            const blocked = toNode < 30 || [-LW, 0, LW].some((o) => inStreetPad(x + side[0] * o, z + side[1] * o, 4) || onRoad(x + side[0] * o, z + side[1] * o, 3));
+            if (blocked) landLen = Math.max(0, s - 6);
+            else if (heightAt(map, x, z) > 7) return null; // a cutting through high ground
+          } else if (h0(x, z) < 0.4 && toNode > nd.r) return null; // the open road must not run over water
+        }
+        if (landLen < 0) landLen = Math.max(0, D - 30);
+        return { g, landLen };
+      };
+      type Cand = { W: number; L: number; o: P2; n: P2; t: P2; coast: P2; gate: P2; berths: number[]; nd: RoadNode; g: P2; landLen: number; score: number };
+      let pick = null as Cand | null;
+      for (const [W, L] of [[150, 300], [120, 260], [90, 220]] as [number, number][]) {
+        for (const strict of [true, false]) {
+          for (let u = -cfg.R * 1.6; u <= cfg.R * 1.6; u += 30) {
+            // March seaward from inland to the coast.
+            let coast: P2 | null = null;
+            for (let w = cfg.R * 0.8; w > -cfg.R * 1.2; w -= 6) {
+              const x = cfg.c[0] + along[0] * u + v[0] * w;
+              const z = cfg.c[1] + along[1] * u + v[1] * w;
+              if (h0(x, z) < 0) {
+                coast = [x + v[0] * 6, z + v[1] * 6];
+                break;
+              }
+            }
+            if (!coast) continue;
+            const inland: P2 = [coast[0] + v[0] * 60, coast[1] + v[1] * 60];
+            const d = cfg.district(inland[0], inland[1]);
+            if (strict ? d !== 'port' && d !== 'industrial' : d === 'cbd' || d === 'oldtown' || d === 'elite') continue;
+            const n: P2 = [-v[0], -v[1]]; // seaward
+            const t: P2 = [n[1], -n[0]];
+            const o: P2 = [coast[0] - n[0] * 25 - t[0] * W / 2, coast[1] - n[1] * 25 - t[1] * W / 2];
+            let wet = 0;
+            let tests = 0;
+            let bad = false;
+            for (let a = 0.1; a < 1; a += 0.2) {
+              for (let c = 0.25; c < 1; c += 0.15) {
+                const x = o[0] + t[0] * W * a + n[0] * L * c;
+                const z = o[1] + t[1] * W * a + n[1] * L * c;
+                tests++;
+                if (h0(x, z) < -1.5) wet++;
+                if (nearBridge(x, z, 70) || map.islands.some((i) => Math.hypot(i.x - x, i.z - z) < i.r * 1.4 + 60)) bad = true;
+              }
+            }
+            if (bad || wet < tests * (strict ? 0.7 : 0.5)) continue;
+            // The terminal itself must keep clear of the city's blocks and streets.
+            if (rectSamples(rectAt(o, t, n, W, L), 6).some(([x, z]) => onRoad(x, z, 4) || inStreetPad(x, z, 4))) continue;
+            // Berths: each side with deep water along it gets cranes and a ship.
+            const berths = [-1, 1].filter((side) => {
+              for (let c = 0.3; c < 1; c += 0.15) {
+                const x = o[0] + t[0] * (W / 2 + side * (W / 2 + 22)) + n[0] * L * c;
+                const z = o[1] + t[1] * (W / 2 + side * (W / 2 + 22)) + n[1] * L * c;
+                if (h0(x, z) > -3 || nearBridge(x, z, 60)) return false;
+              }
+              return true;
+            });
+            if (!berths.length) continue;
+            // The nearest main-network junction with a clear way to it.
+            const gate: P2 = [coast[0] - n[0] * 25, coast[1] - n[1] * 25];
+            const near = mainNodes
+              .map((nd) => ({ nd, d: Math.hypot(nd.x - gate[0], nd.z - gate[1]) }))
+              .filter((c) => c.d < 1100)
+              .sort((a, b) => a.d - b.d)
+              .slice(0, 8);
+            for (const { nd, d: dd } of near) {
+              const way = accessTo(gate, nd);
+              if (!way) continue;
+              // Short links win; a port near the middle of the waterfront beats one far along it; the
+              // landside wants room for the gate, the truck park and the depot (~130 m of strip).
+              const score = dd + Math.abs(u) * 0.12 + (strict ? 0 : 120) + Math.max(0, 130 - way.landLen) * 2.5;
+              if (!pick || score < pick.score) pick = { W, L, o, n, t, coast, gate, berths, nd, g: way.g, landLen: way.landLen, score };
+              break;
+            }
+          }
+        }
+        if (pick) break;
+      }
+      if (pick) {
+        const { W, L, o, n, t, coast, gate, berths, nd: best, g, landLen } = pick;
+        const top = 3.2;
+        const P = rectAt(o, t, n, W, L) as P2[];
+        pads.push({ pts: polyArea(P) > 0 ? P : P.slice().reverse(), top, bottom: -16, inner: '#a9a59c', street: false, district: 'port' });
+        blockList.push({ pts: P.slice(), district: 'port' });
+        // The container yard covers the terminal, its gate facing the land.
+        const lo: P2 = [o[0] + t[0] * 4 + n[0] * 2, o[1] + t[1] * 4 + n[1] * 2];
+        lots.push({ plan: { kind: 'port', w: W - 8, d: L - 6, label: 'Container Terminal' }, seed: nextSeed(), matrix: lotMatrix(lo, t, top - 0.01), district: 'port', site: cityIdx });
+        labels.push({ text: 'Container Terminal', sub: '', x: coast[0] + n[0] * L * 0.5, y: top + 60, z: coast[1] + n[1] * L * 0.5, kind: 'landmark' });
+        const craneColor = rng.pick(['#c0392b', '#1f6fb5', '#e0e0e0', '#d4a017']);
+        for (const side of berths) {
+          const edgeOff = side > 0 ? W - 1 : 1;
+          const out: P2 = [t[0] * side, t[1] * side];
+          for (let c = 50; c < L - 20; c += 48) cranes.push({ x: o[0] + t[0] * edgeOff + n[0] * c, z: o[1] + t[1] * edgeOff + n[1] * c, y: top, rot: rotFromOut(out), color: craneColor });
+          const len = Math.min(L * 0.85, 230);
+          const beam = len > 200 ? 34 : 28;
+          const cx = o[0] + t[0] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[0] * (L * 0.55);
+          const cz = o[1] + t[1] * (W / 2 + side * (W / 2 + beam / 2 + 3)) + n[1] * (L * 0.55);
+          ships.push({ x: cx, z: cz, rot: Math.atan2(n[0], n[1]), len, beam, seed: nextSeed() });
+        }
+        // Landside: reclaimed land from the terminal's gate towards the junction, carrying the road, with
+        // the gate complex, truck park and container depot on it.
+        const side: P2 = [-g[1], g[0]];
+        if (landLen > 30) {
+          const A: P2 = [gate[0] + side[0] * LW, gate[1] + side[1] * LW];
+          const B: P2 = [gate[0] - side[0] * LW, gate[1] - side[1] * LW];
+          const strip: P2[] = [A, [A[0] + g[0] * landLen, A[1] + g[1] * landLen], [B[0] + g[0] * landLen, B[1] + g[1] * landLen], B];
+          const stripPts = polyArea(strip) > 0 ? strip : strip.slice().reverse();
+          const sc = centroid(stripPts);
+          forDisc(map, sc[0], sc[1], landLen / 2 + LW + 40, (k, x, z) => {
+            if (inPoly(x, z, stripPts)) map.heights[k] = top - 0.4;
+            else {
+              const dd = distToPoly(x, z, stripPts);
+              if (dd < 30 && !pads.some((pd) => pd.street && inPolyGrow(x, z, pd.pts, 2))) map.heights[k] = map.heights[k] + (top - 0.45 - map.heights[k]) * smoothstep(30, 0, dd);
+            }
+          });
+          pads.push({ pts: stripPts, top: top - 0.05, bottom: -16, inner: '#8f8c86', street: false, district: 'port' });
+          blockList.push({ pts: stripPts.slice(), district: 'port' });
+          portLand.push({ x: gate[0], z: gate[1], y: top - 0.05, rot: Math.atan2(g[0], g[1]), len: landLen, w: LW, roadHw: 6, seed: nextSeed() });
+        }
+        const end: P2 = [gate[0] + g[0] * landLen, gate[1] + g[1] * landLen];
+        if (landLen > 1) roads.push({ ax: gate[0], az: gate[1], ay: top, bx: end[0], bz: end[1], by: top, hw: 6, arterial: true });
+        roads.push({ ax: end[0], az: end[1], ay: top, bx: best.x, bz: best.z, by: best.y, hw: 6, arterial: true });
+      }
+    }
   }
 
   // ---- 4a. The motorway: routed now, so the airport road, the power station and the farms keep clear of
@@ -1834,6 +1884,189 @@ function rectSamples(r: P2[] | Rect4, n: number): P2[] {
     }
   }
   return out;
+}
+
+/**
+ * Make a site's streets (the kept, non-rail edges of its graph) one connected network: each cut-off
+ * piece is joined to the biggest by the shortest path (at most 600 m) over the graph's other street
+ * edges on valid ground; a piece with no such path loses its edges. Returns the dropped edges.
+ */
+function joinNetwork(g: RoadGraph, kept: Set<number>, valid: (x: number, z: number) => boolean): Set<number> {
+  const dropped = new Set<number>();
+  const E = g.edges;
+  const len = E.map((e) => dist(g.nodes[e.a], g.nodes[e.b]));
+  const usable = E.map((e) => {
+    if (e.rail) return false;
+    const a = g.nodes[e.a];
+    const b = g.nodes[e.b];
+    for (let t = 0; t <= 1.001; t += 0.25) if (!valid(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)) return false;
+    return true;
+  });
+  const adj: number[][] = g.nodes.map(() => []);
+  E.forEach((e, i) => {
+    if (!usable[i] && !kept.has(i)) return;
+    if (e.rail) return;
+    adj[e.a].push(i);
+    adj[e.b].push(i);
+  });
+  for (let round = 0; round < 60; round++) {
+    // Components of the kept streets.
+    const comp = new Int32Array(g.nodes.length).fill(-1);
+    const size: number[] = [];
+    for (const i of kept) {
+      if (E[i].rail || comp[E[i].a] >= 0) continue;
+      const c = size.length;
+      let total = 0;
+      const stack = [E[i].a];
+      comp[E[i].a] = c;
+      while (stack.length) {
+        const n = stack.pop()!;
+        for (const ei of adj[n]) {
+          if (!kept.has(ei)) continue;
+          const o = E[ei].a === n ? E[ei].b : E[ei].a;
+          if (o === n) continue;
+          total += len[ei] / 2;
+          if (comp[o] < 0) {
+            comp[o] = c;
+            stack.push(o);
+          }
+        }
+      }
+      size.push(total);
+    }
+    if (size.length < 2) break;
+    const main = size.indexOf(Math.max(...size));
+    // The smallest stray piece first.
+    let piece = -1;
+    for (let c = 0; c < size.length; c++) if (c !== main && (piece < 0 || size[c] < size[piece])) piece = c;
+    // Dijkstra from the piece over usable edges until it reaches the main network.
+    const D = new Float64Array(g.nodes.length).fill(Infinity);
+    const via = new Int32Array(g.nodes.length).fill(-1);
+    const heap: [number, number][] = [];
+    const push = (d: number, n: number) => {
+      heap.push([d, n]);
+      let k = heap.length - 1;
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (heap[p][0] <= heap[k][0]) break;
+        [heap[p], heap[k]] = [heap[k], heap[p]];
+        k = p;
+      }
+    };
+    const pop = (): [number, number] => {
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let k = 0;
+        for (;;) {
+          const l = 2 * k + 1;
+          const r = l + 1;
+          let m = k;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === k) break;
+          [heap[m], heap[k]] = [heap[k], heap[m]];
+          k = m;
+        }
+      }
+      return top;
+    };
+    for (let n = 0; n < g.nodes.length; n++) {
+      if (comp[n] === piece) {
+        D[n] = 0;
+        push(0, n);
+      }
+    }
+    let hit = -1;
+    while (heap.length) {
+      const [d, n] = pop();
+      if (d > D[n]) continue;
+      if (comp[n] === main) {
+        hit = n;
+        break;
+      }
+      if (d > 600) break;
+      for (const ei of adj[n]) {
+        if (!usable[ei]) continue;
+        const o = E[ei].a === n ? E[ei].b : E[ei].a;
+        const nd = d + (kept.has(ei) ? 0 : len[ei]);
+        if (nd < D[o]) {
+          D[o] = nd;
+          via[o] = ei;
+          push(nd, o);
+        }
+      }
+    }
+    if (hit >= 0) {
+      for (let n = hit; via[n] >= 0 && comp[n] !== piece; ) {
+        const ei = via[n];
+        kept.add(ei);
+        n = E[ei].a === n ? E[ei].b : E[ei].a;
+      }
+    } else {
+      for (const i of [...kept]) {
+        if (!E[i].rail && comp[E[i].a] === piece) {
+          kept.delete(i);
+          dropped.add(i);
+        }
+      }
+    }
+  }
+  return dropped;
+}
+
+/** Road-network key of a point (road ends meet exactly, so a half-metre grid joins them). */
+const netKey = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+
+/** Connected sets of roads (by shared ends): a find function from a point's key to its set's root. */
+function roadComponents(roads: Road[]): { find: (k: string) => string | undefined; size: Map<string, number> } {
+  const parent = new Map<string, string>();
+  const find = (k: string): string | undefined => {
+    if (!parent.has(k)) return undefined;
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(k, r);
+    return r;
+  };
+  const add = (k: string) => {
+    if (!parent.has(k)) parent.set(k, k);
+  };
+  for (const r of roads) {
+    const a = netKey(r.ax, r.az);
+    const b = netKey(r.bx, r.bz);
+    add(a);
+    add(b);
+    const ra = find(a)!;
+    const rb = find(b)!;
+    if (ra !== rb) parent.set(ra, rb);
+  }
+  const size = new Map<string, number>();
+  for (const r of roads) {
+    const k = find(netKey(r.ax, r.az))!;
+    size.set(k, (size.get(k) ?? 0) + Math.hypot(r.bx - r.ax, r.bz - r.az));
+  }
+  return { find, size };
+}
+
+/**
+ * The junctions of the main road network: the connected set with the most road length, counting the
+ * highways between the city and the towns as part of it.
+ */
+function mainNetwork(roads: Road[], nodes: RoadNode[], links: Link[]): RoadNode[] {
+  const joins: Road[] = links
+    .filter((l) => l.kind === 'highway')
+    .map((l) => ({ ax: l.pts[0].x, az: l.pts[0].z, ay: 0, bx: l.pts[l.pts.length - 1].x, bz: l.pts[l.pts.length - 1].z, by: 0, hw: 0, arterial: true }));
+  const { find, size } = roadComponents([...roads, ...joins]);
+  let main = '';
+  let best = -1;
+  for (const [k, s] of size) {
+    if (s > best) {
+      best = s;
+      main = k;
+    }
+  }
+  return nodes.filter((nd) => !nd.rail && find(netKey(nd.x, nd.z)) === main);
 }
 
 /** A spatial index over road segments: (x, z, margin) -> is the point within a segment's half width + margin? */

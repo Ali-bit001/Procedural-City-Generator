@@ -27,6 +27,7 @@ import { buildMotorway } from './motorwayMesh';
 import { TrainFleet } from './trains';
 import { AirTraffic } from './airTraffic';
 import { TrafficSystem } from './traffic';
+import { CityLife } from './cityLife';
 import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { ToyForest } from '../render/toyForest';
 import { PLAN_NAMES, PLAN_TYPES } from './plans';
@@ -87,7 +88,8 @@ const helis = new HelicopterFleet();
 const trains = new TrainFleet();
 const air = new AirTraffic();
 const traffic = new TrafficSystem();
-scene.add(anim.root, helis.root, trains.root, air.root, traffic.root);
+const life = new CityLife();
+scene.add(anim.root, helis.root, trains.root, air.root, traffic.root, life.root);
 const labels = new THREE.Group();
 scene.add(labels);
 
@@ -114,6 +116,7 @@ const params = {
   labels: url.get('labels') !== '0',
   animate: url.get('animate') !== '0',
   traffic: url.get('traffic') !== '0',
+  life: url.get('life') !== '0',
   trees: true,
   treeStyle: (url.get('treestyle') === 'toy' ? 'toy' : 'classic') as TreeStyle,
   quality: (url.get('quality') as Quality) || 'balanced',
@@ -159,6 +162,10 @@ view.add(params, 'labels').onChange(() => {
 view.add(params, 'animate').name('▶ animations');
 view.add(params, 'traffic').name('🚗 cars and people').onChange(() => {
   traffic.root.visible = params.traffic;
+  requestRender();
+});
+view.add(params, 'life').name('✨ screens, billboards, sky').onChange(() => {
+  life.root.visible = params.life;
   requestRender();
 });
 view.add(params, 'trees').onChange(() => {
@@ -225,6 +232,7 @@ function applyTimeOfDay(): void {
   scene.environmentIntensity = night ? 0.05 : 0.35;
   mats.setNight(night);
   anim.setNight(night);
+  life.setNight(night);
   bloom.enabled = night;
   requestRender(true);
 }
@@ -291,6 +299,7 @@ function regenerate(): void {
     }
     anim.dispose();
     helis.dispose();
+    life.dispose();
     lifeBuilt = false;
 
     map = generateTerrain({ ...DEFAULT_TERRAIN, seed: params.seed });
@@ -328,6 +337,10 @@ function regenerate(): void {
     // those are meshed), pedestrians on the sidewalks.
     traffic.build({ layout, map, chunks, mats, signals: streetScene.signals, seed: params.seed });
     traffic.root.visible = params.traffic;
+    // Screens and billboards, the square's crowd, the blimp, birds and balloons.
+    life.build({ layout, map, chunks, mats, seed: params.seed });
+    life.setNight(params.night);
+    life.root.visible = params.life;
     buildLabels(layout);
     const t3 = performance.now();
     genInfo = `terrain ${Math.round(t1 - t0)} ms · city plan ${Math.round(t2 - t1)} ms · meshes ${Math.round(t3 - t2)} ms<br>${PLAN_NAMES[layout.plan.type as keyof typeof PLAN_NAMES] ?? layout.plan.type} · ${layout.lots.length} lots · ${layout.roads.length} street segments`;
@@ -377,6 +390,20 @@ function focusPose(what: string | null): [THREE.Vector3, THREE.Vector3] | null {
     const st = layout.railway?.stations.find((s) => s.kind === (what === 'station' ? 'central' : 'town'));
     if (st) t = new THREE.Vector3(st.x, st.y, st.z);
     r = 150;
+  } else if (what === 'square') {
+    // Down one of the streets into the square, a little above the traffic.
+    const p = life.plaza;
+    if (!p) return null;
+    const road = layout.roads.find((rd) => !rd.rail && (Math.hypot(rd.ax - p.x, rd.az - p.z) < 1 || Math.hypot(rd.bx - p.x, rd.bz - p.z) < 1));
+    if (!road) return null;
+    const far = Math.hypot(road.ax - p.x, road.az - p.z) < 1 ? [road.bx, road.bz] : [road.ax, road.az];
+    const l = Math.hypot(far[0] - p.x, far[1] - p.z) || 1;
+    const dx = (far[0] - p.x) / l;
+    const dz = (far[1] - p.z) / l;
+    return [new THREE.Vector3(p.x + dx * 75, p.y + 16, p.z + dz * 75), new THREE.Vector3(p.x - dx * 20, p.y + 22, p.z - dz * 20)];
+  } else if (what === 'billboard' || what === 'blimp') {
+    t = what === 'blimp' ? life.blimpAt() : life.billboard;
+    r = what === 'blimp' ? 140 : 70;
   } else if (what === 'traffic') {
     const c = map.sites.find((st) => st.kind === 'city')!;
     t = traffic.busyJunction(c.x, c.z);
@@ -423,6 +450,14 @@ function buildLabels(l: CityLayout): void {
     o.position.set(lb.x, lb.y, lb.z);
     labels.add(o);
   }
+  if (life.plaza) {
+    const el = document.createElement('div');
+    el.className = 'city-label landmark';
+    el.textContent = 'Starlight Square';
+    const o = new CSS2DObject(el);
+    o.position.set(life.plaza.x, life.plaza.y + 70, life.plaza.z);
+    labels.add(o);
+  }
   labels.visible = params.labels;
 }
 
@@ -435,6 +470,7 @@ function buildLife(): void {
   const pads = chunks.lots.flatMap((l) => (l.model?.props ?? []).filter((p) => p.kind === 'helipad').map((p) => new THREE.Vector3(p.x, p.y + 0.22, p.z).applyMatrix4(l.lot.matrix)));
   const skyline = Math.max(30, ...chunks.lots.map((l) => (l.bounds ? l.bounds.max.y : 0)));
   helis.build(pads, skyline, params.seed);
+  if (layout) life.addRooftops({ layout, map, chunks, mats, seed: params.seed });
   lifeBuilt = true;
 }
 
@@ -747,8 +783,9 @@ renderer.setAnimationLoop((time: number) => {
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
-  if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds > 0) {
+  if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds + life.count > 0) {
     anim.update(dt);
+    if (params.life) life.update(dt, camera.position);
     helis.update(dt);
     trains.update(dt);
     air.update(dt);
@@ -786,6 +823,7 @@ renderer.setAnimationLoop((time: number) => {
     if (h === 'anim') anim.root.visible = false;
     if (h === 'helis') helis.root.visible = false;
     if (h === 'air') air.root.visible = false;
+    if (h === 'life') life.root.visible = false;
     if (h === 'trees' && terrain) {
       terrain.trees.visible = false;
       if (toyForest) toyForest.root.visible = false;

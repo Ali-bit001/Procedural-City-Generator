@@ -22,7 +22,6 @@
  * and legs, spinning wheels.
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LocalFrame, MeshBuilder, col, type BucketName } from '../buildings/mesher/MeshBuilder';
 import { drawToyCar, toyTypeOf, toyWheel, TOY_CARS, TOY_COLORS } from '../buildings/mesher/toyMesher';
 import { carType } from '../buildings/mesher/vehicleMesher';
@@ -34,6 +33,7 @@ import { incidence, nodeKey, signalGroup, type SignalHead } from './furniture';
 import { inset, type P2 } from './graph';
 import type { CityLayout, CityLot } from './layout';
 import { MW } from './motorway';
+import { colorBox, personGeometries, toyPlastic, HAIR, PANTS, SHIRT, SKIN } from './toyPeople';
 
 // ---------------------------------------------------------------- road graph
 
@@ -188,10 +188,6 @@ interface Ped {
   shown: boolean;
 }
 
-const SKIN = ['#f5d27a', '#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
-const SHIRT = ['#2f7de1', '#e8352c', '#2fbf4f', '#f5c21b', '#9b4dd6', '#ff8a1f', '#1fc4c4', '#f4f4f2', '#2a2b2e', '#ff6fae'];
-const PANTS = ['#2fbf4f', '#1f3f73', '#2a2b2e', '#7a4a2a', '#5a5f66', '#2f7de1', '#e8e2cf'];
-const HAIR = ['#2a1d12', '#5a3a1a', '#d8b04a', '#1d1d1f', '#a33a1a', '#e8352c', '#2f7de1'];
 
 const CAR_HALF_W = 1.02; // toy cars' half width (tyres included)
 
@@ -211,7 +207,7 @@ export class TrafficSystem {
   private pedMeshes: Record<string, THREE.InstancedMesh> = {};
   private lampMeshes: THREE.InstancedMesh[] = [];
   private grid = new Map<number, (Car | Ped)[]>();
-  private plastic = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.02 });
+  private plastic = toyPlastic();
   private edgeHash = new Map<string, number[]>();
 
   get count(): { cars: number; peds: number } {
@@ -903,31 +899,14 @@ export class TrafficSystem {
     this.wheelMesh = inst(wg, this.plastic, this.cars.length * 4, false);
 
     // People: blocky figures, one instanced mesh per body part (tinted per person).
-    const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, c = '#ffffff') => {
-      const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).toNonIndexed();
-      g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-      const cc = new THREE.Color(c);
-      const n = g.getAttribute('position').count;
-      g.setAttribute('color', new THREE.Float32BufferAttribute(new Array(n).fill(0).flatMap(() => [cc.r, cc.g, cc.b]), 3));
-      g.deleteAttribute('uv');
-      return g;
-    };
     const n = this.peds.length;
-    // Head: a chunky block with a simple smiling face on the front (+z).
-    const head = mergeGeometries([
-      box(-0.23, 0, -0.21, 0.23, 0.44, 0.21),
-      box(-0.12, 0.24, 0.205, -0.06, 0.32, 0.22, '#1d1d1f'),
-      box(0.06, 0.24, 0.205, 0.12, 0.32, 0.22, '#1d1d1f'),
-      box(-0.1, 0.1, 0.205, 0.1, 0.13, 0.22, '#1d1d1f'),
-      box(-0.13, 0.12, 0.205, -0.1, 0.16, 0.22, '#1d1d1f'),
-      box(0.1, 0.12, 0.205, 0.13, 0.16, 0.22, '#1d1d1f'),
-    ])!;
+    const pg = personGeometries();
     this.pedMeshes = {
-      head: inst(head, this.plastic, n, true),
-      hair: inst(box(-0.25, 0.36, -0.23, 0.25, 0.5, 0.2), this.plastic, n, true),
-      torso: inst(box(-0.31, 0, -0.16, 0.31, 0.7, 0.16), this.plastic, n, true),
-      arm: inst(box(-0.13, -0.66, -0.13, 0.13, 0, 0.13), this.plastic, n * 2, true),
-      leg: inst(box(-0.145, -0.7, -0.15, 0.145, 0, 0.15), this.plastic, n * 2, true),
+      head: inst(pg.head, this.plastic, n, true),
+      hair: inst(pg.hair, this.plastic, n, true),
+      torso: inst(pg.torso, this.plastic, n, true),
+      arm: inst(pg.arm, this.plastic, n * 2, true),
+      leg: inst(pg.leg, this.plastic, n * 2, true),
     };
     const pick = (a: string[]) => new THREE.Color(a[Math.floor(this.rand() * a.length)]);
     this.peds.forEach((p, i) => {
@@ -948,7 +927,7 @@ export class TrafficSystem {
     // Signal lamps (red / amber / green), lit by the cycle.
     const heads = this.signals.flatMap((s) => s.heads);
     for (const c of ['#ff2a1f', '#ffb21f', '#2aff5a']) {
-      const g = box(-0.15, -0.14, -0.03, 0.15, 0.14, 0.03, c);
+      const g = colorBox(-0.15, -0.14, -0.03, 0.15, 0.14, 0.03, c);
       this.lampMeshes.push(inst(g, mats.materials.lamp, heads.length, false));
     }
   }
