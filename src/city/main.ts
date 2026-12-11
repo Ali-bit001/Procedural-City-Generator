@@ -28,6 +28,7 @@ import { TrainFleet } from './trains';
 import { AirTraffic } from './airTraffic';
 import { TrafficSystem } from './traffic';
 import { CityLife } from './cityLife';
+import { Leisure } from './leisure';
 import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { setVisualStyle, type VisualStyle } from '../render/visualStyle';
 import { ToyForest } from '../render/toyForest';
@@ -91,7 +92,9 @@ const air = new AirTraffic();
 const traffic = new TrafficSystem();
 let terrainLodStale = true;
 const life = new CityLife();
-scene.add(anim.root, helis.root, trains.root, air.root, traffic.root, life.root);
+const leisure = new Leisure();
+const DETAILS = { waterTanks: 0.4, props: 1, cars: 0.85 };
+scene.add(anim.root, helis.root, trains.root, air.root, traffic.root, life.root, leisure.root);
 const labels = new THREE.Group();
 scene.add(labels);
 
@@ -119,6 +122,7 @@ const params = {
   animate: url.get('animate') !== '0',
   traffic: url.get('traffic') !== '0',
   life: url.get('life') !== '0',
+  leisure: url.get('leisure') !== '0',
   trees: true,
   treeStyle: (url.get('treestyle') === 'toy' ? 'toy' : 'classic') as TreeStyle,
   /** Visual style (B6): toy (bright plastic, studs) or realistic (muted paint, no studs, classic trees). */
@@ -173,6 +177,10 @@ view.add(params, 'traffic').name('🚗 cars and people').onChange(() => {
 });
 view.add(params, 'life').name('✨ screens, billboards, sky').onChange(() => {
   life.root.visible = params.life;
+  requestRender();
+});
+view.add(params, 'leisure').name('🎡 beaches & theme parks').onChange(() => {
+  leisure.root.visible = params.leisure;
   requestRender();
 });
 view.add(params, 'trees').onChange(() => {
@@ -253,6 +261,7 @@ function applyTimeOfDay(): void {
   mats.setNight(night);
   anim.setNight(night);
   life.setNight(night);
+  leisure.setNight(night);
   bloom.enabled = night;
   requestRender(true);
 }
@@ -321,6 +330,7 @@ function regenerate(): void {
     anim.dispose();
     helis.dispose();
     life.dispose();
+    leisure.dispose();
     lifeBuilt = false;
 
     map = generateTerrain({ ...DEFAULT_TERRAIN, seed: params.seed });
@@ -351,7 +361,7 @@ function regenerate(): void {
     } else trains.dispose();
     scene.add(extras);
     setTreeStyle(params.treeStyle);
-    chunks = new CityChunks(mats, layout.lots, { waterTanks: 0.4, props: 1, cars: 0.85 });
+    chunks = new CityChunks(mats, layout.lots, DETAILS);
     chunks.nearDist = params.nearDist;
     chunks.farDist = params.farDist;
     scene.add(chunks.root);
@@ -365,6 +375,10 @@ function regenerate(): void {
     life.build({ layout, map, chunks, mats, seed: params.seed });
     life.setNight(params.night);
     life.root.visible = params.life;
+    // Beaches, the pier, lighthouses and the theme parks.
+    leisure.build({ layout, map, mats, seed: params.seed, details: DETAILS });
+    leisure.setNight(params.night);
+    leisure.root.visible = params.leisure;
     buildLabels(layout);
     const t3 = performance.now();
     genInfo = `terrain ${Math.round(t1 - t0)} ms · city plan ${Math.round(t2 - t1)} ms · meshes ${Math.round(t3 - t2)} ms<br>${PLAN_NAMES[layout.plan.type as keyof typeof PLAN_NAMES] ?? layout.plan.type} · ${layout.lots.length} lots · ${layout.roads.length} street segments`;
@@ -400,6 +414,11 @@ function focusPose(what: string | null): [THREE.Vector3, THREE.Vector3] | null {
     const big = layout.lots.filter((l) => l.plan.poly).sort((a, b) => b.plan.w * b.plan.d - a.plan.w * a.plan.d)[Number(url.get('n') ?? 0)];
     if (big) t = new THREE.Vector3(big.plan.w / 2, 0, big.plan.d / 2).applyMatrix4(big.matrix);
     r = 110;
+  } else if (leisure.focus[what]) {
+    // Beaches, pier, lighthouse, theme park, coaster, aqua park.
+    const [at, dir] = leisure.focus[what];
+    const d = what === 'themepark' ? 230 : what === 'lighthouse' ? 90 : what === 'coaster' ? 95 : what === 'pier' ? 120 : what === 'volley' || what === 'beachbar' ? 40 : 110;
+    return [at.clone().addScaledVector(dir, d), at.clone()];
   } else if (what === 'graveyard') {
     t = lotAt((l) => l.plan.civic === 'graveyard');
     r = 70;
@@ -845,9 +864,10 @@ renderer.setAnimationLoop((time: number) => {
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
-  if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds + life.count > 0) {
+  if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds + life.count + leisure.count > 0) {
     anim.update(dt);
     if (params.life) life.update(dt, camera.position);
+    if (params.leisure) leisure.update(dt, camera.position);
     helis.update(dt);
     trains.update(dt);
     air.update(dt);
@@ -886,6 +906,7 @@ renderer.setAnimationLoop((time: number) => {
     if (h === 'helis') helis.root.visible = false;
     if (h === 'air') air.root.visible = false;
     if (h === 'life') life.root.visible = false;
+    if (h === 'leisure') leisure.root.visible = false;
     if (h === 'trees' && terrain) {
       terrain.trees.visible = false;
       if (toyForest) toyForest.root.visible = false;

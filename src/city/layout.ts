@@ -34,6 +34,7 @@ import { routeRailway, type Railway } from './railway';
 import { MW, finishMotorway, planMotorway, type Motorway } from './motorway';
 import { RoadGraph, centroid, clipToPoly, inPoly, inset, polyArea, quadsOverlap, simplify, type P2, type Rect4 } from './graph';
 import * as DM from '../core/dmath';
+import { planBeaches, type Beach, type Lighthouse } from './beach';
 
 export type District = 'cbd' | 'inner' | 'oldtown' | 'midres' | 'suburb' | 'elite' | 'markaz' | 'industrial' | 'port' | 'townCenter' | 'town' | 'island' | 'rural';
 export type LotKind = 'house' | 'row' | 'midrise' | 'apartment' | 'retail' | 'industrial' | 'civic' | 'worship' | 'hotel' | 'power' | 'farm' | 'tower' | 'port';
@@ -138,6 +139,9 @@ export interface CityLayout {
   bridgeRoad: { pts: { x: number; y: number; z: number }[]; hw: number } | null;
   /** Extra trees (pocket parks in leftover corners), [x, y, z, scale, kind] like the terrain's. */
   trees: number[];
+  /** Beaches along the city's waterfront and round the island (furnished by the leisure layer). */
+  beaches: Beach[];
+  lighthouses: Lighthouse[];
   ms: number;
 }
 
@@ -926,6 +930,19 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
       low = Math.min(low, hAt(x, z));
     }
     top += 0.15;
+    // It may sit inside a block that was built round it (a green square): rise above that block's
+    // ground, and clear the block's grove trees and any lots from under it.
+    const cx = centroidR(r.rect);
+    for (const p of pads) if (p.street && inPoly(cx[0], cx[1], p.pts)) top = Math.max(top, p.top + 0.03);
+    const zone = grow(r.rect, SIDEWALK + 2) as unknown as P2[];
+    for (let q = extraTrees.length - 5; q >= 0; q -= 5) if (inPoly(extraTrees[q], extraTrees[q + 2], zone)) extraTrees.splice(q, 5);
+    for (let q = lots.length - 1; q >= 0; q--) {
+      const e = lots[q].matrix.elements;
+      const w = lots[q].plan.w;
+      const d = lots[q].plan.d;
+      const lr = rectAt([e[12], e[14]], [e[0], e[2]], [e[8], e[10]], w, d);
+      if (quadsOverlap(lr, r.rect, 0)) lots.splice(q, 1);
+    }
     pads.push({ pts: ring.slice(), top, bottom: low - 1.5, inner: '#b4afa3', street: true });
     blockList.push({ pts: ring.slice(), district: r.district });
     lots.push({ plan: r.plan, seed: nextSeed(), matrix: lotMatrix(r.o, r.t, top - 0.01), district: r.district, site });
@@ -1442,7 +1459,9 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     if (s.kind === 'farm' || s.kind === 'airport') continue;
     labels.push({ text: s.name, sub: s.kind === 'city' ? 'City' : s.kind === 'town' ? 'Town' : 'Island district', x: s.x, y: Math.max(0, hAt(s.x, s.z)) + 160, z: s.z, kind: 'site' });
   }
-  return { plan: planInfo, blocks: blockList, port: { cranes, ships, land: portLand }, airport, railway, motorway, bridgeRoad, lots, roads, nodes, pads, labels, trees: extraTrees, ms: performance.now() - t0 };
+  // ---- 7. Beaches and lighthouses on the sand left free.
+  const { beaches, lighthouses } = planBeaches({ map, rng: new RNG(hashSeed(seed, 0xbeac)), roads, lots, pads, portLand, railway, motorway, labels });
+  return { plan: planInfo, blocks: blockList, port: { cranes, ships, land: portLand }, airport, railway, motorway, bridgeRoad, lots, roads, nodes, pads, labels, trees: extraTrees, beaches, lighthouses, ms: performance.now() - t0 };
 }
 
 // ---------------------------------------------------------------- road shapes
@@ -1574,6 +1593,8 @@ function citySpecials(rng: RNG, c: P2, v: P2, along: P2, R: number, indSign: num
   for (let k = 0; k < 6; k++) civic('primarySchool', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.2, 1.1) * R), 0.15), notInd));
   for (let k = 0; k < 3; k++) civic('park', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.3, 1.1) * R), 0.15), notInd));
   worship(rng.pick<WorshipStyle>(['gothic', 'dravidian', 'gurdwara', 'orthodox', 'stupa']), rng.pick(['Cathedral', 'Temple', 'Gurdwara', 'Old Church', 'Monastery']), all(pref(['inner', 'midres']), near(at(rng.range(-0.6, 0.6) * R, R * 0.5), 0.2), notInd));
+  // The theme park: out along the waterfront, away from downtown.
+  civic('themePark', rng.pick(['Funland', 'Joyland', 'Adventure Kingdom', 'Galaxy Park']), all(pref(['midres', 'suburb', 'elite']), near(at((rng.chance(0.5) ? 1 : -1) * R * rng.range(0.55, 0.85), R * 0.15), 0.5), notInd));
   return out;
 }
 

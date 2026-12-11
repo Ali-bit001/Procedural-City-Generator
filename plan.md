@@ -951,8 +951,57 @@ The user asked to work through the whole "Next" list.
   - Overlap samples are 0–2, except one car-park standoff on seed 1000 (two cars manoeuvring, cleared by the unjam valve).
   - The port test still connects the port on 39 of 40 seeds, as before. Screenshots checked the bus stop, motorway coach, truck, station, airport (both styles), supertall (day and night), graveyard, metro entrance and corner buildings.
 
+## Beaches, a pleasure pier, lighthouses and theme parks (done)
+
+The user asked for beaches (lighthouses, attractions, sports and so on) and amusement parks.
+
+- **Beach planning** (`src/city/beach.ts`, run at the end of the layout):
+  - Rays along the coast find the waterline. Each point measures how much sand lies behind it: it marches inland until the ground climbs past 3.6 m or reaches a road, lot, railway, motorway, port or airport.
+  - Runs at least 150 m long with 26 m or more of sand become beaches: up to 4 on the city coast (about 3.3–3.7 km in all) and up to 2 on the island ('Lagoon Beach'). Each is labelled.
+  - The longest city beach gets a 150–200 m pier where the sea is clear on both sides.
+- **Lighthouses:**
+  - One goes on the best headland 0.85–3.2 city radii out (the most sea around it, unbuilt, gently sloping, not on an island). Another goes on the nearest wild islet's high point.
+  - Red and white bands, a gallery, a lantern that glows at night, and a keeper's cottage.
+  - At night a pair of beams sweeps round.
+- **Beach furniture and life** (`src/city/beachProps.ts`, `src/city/leisure.ts`):
+  - **Boardwalk:** runs along the back of the sand, with lamps, benches and strollers. Every 90 m a walkway runs down to the water, with a shower and an ice-cream cart.
+  - **Lifeguards and buoys:** every 144 m stretch has a lifeguard tower with a guard, and a line of buoys 36 m out.
+  - **Stretch types:** each stretch is one of these:
+    - *public:* dense umbrellas and towels with sunbathers lying and sitting, windbreaks, sandcastles with kids digging, beach huts at the back, people wandering to the water
+    - *resort:* rows of matching umbrellas with loungers, and a beach bar with a barman and customers
+    - *sports:* volleyball courts where four players rally a ball, and a beach-football pitch where eight players chase the ball, plus spectators and frisbee pairs
+    - *quiet:* kite flyers with kites in the sea breeze, and a surf shack
+  - **In the water:** swimmers (some crawling along the shore), people treading water, rafts, and an inflatable water park off the main beach.
+  - **Boats:** loops checked to stay in open water. Sailing boats heel; there are also jet skis, a speedboat towing a banana boat, pedalos and kayaks.
+  - **Night:** sunbathers, swimmers and players go home; boardwalk strollers stay.
+- **The pleasure pier:**
+  - A 9 m deck on piles that ramps up from the sand, with railings, lamps and benches.
+  - A 50 × 40 m head with a big wheel, a carousel, a drop tower, a helter-skelter and an arcade pavilion.
+  - Anglers with rods at the rails, queues and strollers.
+- **Theme parks** (civic form `themePark`, `src/buildings/types/civic/themePark.ts`, one per city as a special in a residential district):
+  - **Ground and plan:** a lawn with a gate arch, ticket booths, car parks, a fence, a hub fountain, paths to every ride, stalls with string lights and trees.
+  - **Rides** (`src/city/rides.ts`, all animated):
+    - a roller coaster on its own track: lift hill, banked drop, camelback, vertical loop, brake run and a station, with a five-car train running a lift/coast/brake/wait cycle
+    - a big wheel
+    - a carousel with bobbing horses
+    - a chair swing whose seats fly out as it spins
+    - a drop tower with a free-fall cycle
+    - a swinging pirate ship
+    - teacups
+    - bumper cars that bounce off the walls and each other
+  - **People:** queues at each ride, cheering onlookers at the coaster and drop tower, strollers on the paths, customers and vendors at the stalls.
+- **Fix:** a special built on its own pad inside a block that had been made into a green square (the theme park, the zoo) now sits above that block's ground. The block's grove trees and any lots under it are cleared.
+- **Cost:** leisure builds in 0.5–1 s. One update takes about 0.7–1 ms with rides within 2.2 km, boats within 3 km, and people posed only within about 520 m (only those are packed into the instance buffers).
+- **GUI and debug:**
+  - Toggle: "🎡 beaches & theme parks" (or `?leisure=0`).
+  - Views: `?focus=beach|islandbeach|pier|lighthouse|aquapark|volley|beachbar|themepark|coaster`.
+- **Checked:**
+  - Headless builds on seeds 1000, 7, 1411, 1, 4151, 2 and 2644: every seed has a theme park with 6–7 rides, a pier with 3 rides, 48–72 boats and 1,600–3,700 people.
+  - Screenshots of the beach (two seeds), volleyball, beach bar, pier (two seeds), theme park (day and night), coaster and lighthouse at night.
+
 ## Next
 - Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
 - Check the toy trees and the new toy aircraft on screen on a real GPU.
 - Car parks: two cars manoeuvring in the same car park can still block each other until the unjam valve sends one home.
 - The realistic style could also cover the people and the parked buses, trucks and service vehicles in lots (they keep their toy colours).
+- Beaches: two neighbouring beaches can meet at a corner, and their boardwalks then cross at an angle. The theme park rides could get night lighting (only the big wheel's bulbs glow). Street-life cars could drive to the beach and theme park car parks.
