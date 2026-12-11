@@ -57,7 +57,8 @@ export function buildLotGeometry(model: HouseModel, opts: LotMeshOptions = {}): 
   const { width: W, depth: D } = model.lot;
 
   // Ground: lawn (or paving) + driveways + paths
-  b.box('solid', 0, -0.1, 0, W, 0.02, D, col(model.lawnColor), FACE.NY);
+  if (model.lot.poly) groundPoly(b, model.lot.poly, col(model.lawnColor));
+  else b.box('solid', 0, -0.1, 0, W, 0.02, D, col(model.lawnColor), FACE.NY);
   const paving = col(model.pavingColor);
   for (const d of model.driveways) {
     b.box('solid', d.x0, 0.02, d.z0, d.x1, 0.06, d.z1, paving);
@@ -257,6 +258,11 @@ const h01 = (a: number, b: number) => {
  * One solid wall quad per edge (casts the shadow) + one facade-shader quad per edge per floor + roof cap.
  * Offices light up floor by floor at night, so "lit" is decided per floor, not per window.
  */
+/** The ground of a lot that isn't a rectangle: its (convex) outline as a fan, just above the pad. */
+export function groundPoly(b: MeshBuilder, P: [number, number][], c: THREE.Color): void {
+  for (let i = 1; i + 1 < P.length; i++) b.tri('solid', V(P[0][0], 0.02, P[0][1]), V(P[i][0], 0.02, P[i][1]), V(P[i + 1][0], 0.02, P[i + 1][1]), c, V(0, 1, 0));
+}
+
 function polyMassMesh(b: MeshBuilder, pm: PolyMass, seed: number): void {
   const P = pm.poly;
   const n = P.length;

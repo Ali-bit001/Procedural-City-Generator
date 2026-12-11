@@ -21,6 +21,7 @@ import type { Noise2D } from '../terrain/noise';
 import type { Site, TerrainMap } from '../terrain/generate';
 import type { P2 } from './graph';
 import type { District } from './layout';
+import * as DM from '../core/dmath';
 
 export type PlanType = 'radial' | 'grid' | 'sectors' | 'oldcity';
 export const PLAN_TYPES: PlanType[] = ['radial', 'grid', 'sectors', 'oldcity'];
@@ -170,13 +171,13 @@ function zoning(ctx: PlanCtx, cbd: P2, o: { isCbd: (u: number, w: number, dc: nu
 /** A gently wandering road from `start` heading `dir` for `len` metres, a point every `step`. */
 export function wander(rng: RNG, noise: Noise2D, start: P2, dir: P2, len: number, step: number, curl: number): P2[] {
   const pts: P2[] = [start];
-  let a = Math.atan2(dir[1], dir[0]);
+  let a = DM.atan2(dir[1], dir[0]);
   let [x, z] = start;
   const off = rng.range(0, 100);
   for (let s = 0; s < len; s += step) {
     a += curl * noise.noise(off + s * 0.004, off * 0.7);
-    x += Math.cos(a) * step;
-    z += Math.sin(a) * step;
+    x += DM.cos(a) * step;
+    z += DM.sin(a) * step;
     pts.push([x, z]);
   }
   return pts;
@@ -189,8 +190,8 @@ export function ring(noise: Noise2D, c: P2, r: number, warp: number, hw: number,
   const off = c[0] * 0.01;
   for (let k = 0; k <= n; k++) {
     const a = (k / n) * Math.PI * 2;
-    const rr = r * (1 + warp * noise.fbm(Math.cos(a) * 1.3 + off, Math.sin(a) * 1.3 - off, 2));
-    pts.push([c[0] + Math.cos(a) * rr, c[1] + Math.sin(a) * rr]);
+    const rr = r * (1 + warp * noise.fbm(DM.cos(a) * 1.3 + off, DM.sin(a) * 1.3 - off, 2));
+    pts.push([c[0] + DM.cos(a) * rr, c[1] + DM.sin(a) * rr]);
   }
   return { pts, hw, belt };
 }
@@ -236,10 +237,10 @@ function radialPlan(ctx: PlanCtx): CityPlan {
   const f = framed(ctx, c);
   const majors: Major[] = [{ pts: wander(rng, noise, landing, v, R * 1.6, 45, 0.05), hw: 7.5 }];
   const n = 7;
-  const a0 = Math.atan2(v[1], v[0]);
+  const a0 = DM.atan2(v[1], v[0]);
   for (let k = 1; k < n; k++) {
     const a = a0 + (k / n) * Math.PI * 2 + rng.range(-0.18, 0.18);
-    majors.push({ pts: wander(rng, noise, c, [Math.cos(a), Math.sin(a)], R * 1.7, 45, 0.09), hw: 7 });
+    majors.push({ pts: wander(rng, noise, c, [DM.cos(a), DM.sin(a)], R * 1.7, 45, 0.09), hw: 7 });
   }
   for (const [rf, hw] of [[0.28, 6], [0.55, 6.5], [0.85, 6], [1.18, 6], [1.5, 5.5]] as [number, number][]) majors.push(ring(noise, c, R * rf, 0.08, hw));
   majors.push(perimeter(city, 0.96, 5), ...waterfront(ctx, c, 45, 6));
@@ -299,12 +300,12 @@ function gridPlan(ctx: PlanCtx): CityPlan {
   // Diagonals: Barcelona's Diagonal (straight, 45 degrees) / Manhattan's Broadway (wandering, shallow).
   if (eixample) {
     const d = 0.75 * (rng.chance(0.5) ? 1 : -1);
-    const dir: P2 = [along[0] * Math.cos(d) + v[0] * Math.sin(d), along[1] * Math.cos(d) + v[1] * Math.sin(d)];
+    const dir: P2 = [along[0] * DM.cos(d) + v[0] * DM.sin(d), along[1] * DM.cos(d) + v[1] * DM.sin(d)];
     majors.push({ pts: line([c[0] - dir[0] * ext, c[1] - dir[1] * ext], [c[0] + dir[0] * ext, c[1] + dir[1] * ext]), hw: 8 });
   } else {
-    const a0 = Math.atan2(v[1], v[0]) + 0.35 * (rng.chance(0.5) ? 1 : -1);
-    const start: P2 = [c[0] - Math.cos(a0) * R * 1.2, c[1] - Math.sin(a0) * R * 1.2];
-    majors.push({ pts: wander(rng, noise, start, [Math.cos(a0), Math.sin(a0)], R * 2.6, 45, 0.06), hw: 7 });
+    const a0 = DM.atan2(v[1], v[0]) + 0.35 * (rng.chance(0.5) ? 1 : -1);
+    const start: P2 = [c[0] - DM.cos(a0) * R * 1.2, c[1] - DM.sin(a0) * R * 1.2];
+    majors.push({ pts: wander(rng, noise, start, [DM.cos(a0), DM.sin(a0)], R * 2.6, 45, 0.06), hw: 7 });
   }
   majors.push(perimeter(city, 0.96, 5), ...waterfront(ctx, c, 45, 6));
   const district = zoning(ctx, c, {
@@ -371,7 +372,7 @@ function sectorPlan(ctx: PlanCtx): CityPlan {
   });
   const letters = ['I', 'H', 'G', 'F', 'E', 'D'];
   const jitter = rng.range(-0.06, 0.06);
-  const dir: P2 = [along[0] * Math.cos(jitter) + v[0] * Math.sin(jitter), along[1] * Math.cos(jitter) + v[1] * Math.sin(jitter)];
+  const dir: P2 = [along[0] * DM.cos(jitter) + v[0] * DM.sin(jitter), along[1] * DM.cos(jitter) + v[1] * DM.sin(jitter)];
   return {
     type: 'sectors',
     variant: 'Islamabad',
@@ -407,12 +408,12 @@ function oldCityPlan(ctx: PlanCtx): CityPlan {
     // The Mall: from the waterfront through the gate and on inland.
     { pts: wander(rng, noise, landing, v, R * 1.6, 45, 0.04), hw: 8 },
   ];
-  const a0 = Math.atan2(v[1], v[0]);
+  const a0 = DM.atan2(v[1], v[0]);
   for (let k = 1; k < 6; k++) {
     const a = a0 + (k / 6) * Math.PI * 2 + rng.range(-0.2, 0.2);
     // Start inside the circular road so the radial always crosses it (a dangling end would be pruned).
-    const start: P2 = [oc[0] + Math.cos(a) * oR * 0.8, oc[1] + Math.sin(a) * oR * 0.8];
-    majors.push({ pts: wander(rng, noise, start, [Math.cos(a), Math.sin(a)], R * 1.6, 45, 0.12), hw: 7 });
+    const start: P2 = [oc[0] + DM.cos(a) * oR * 0.8, oc[1] + DM.sin(a) * oR * 0.8];
+    majors.push({ pts: wander(rng, noise, start, [DM.cos(a), DM.sin(a)], R * 1.6, 45, 0.12), hw: 7 });
   }
   // Canal road / ring road: big loose loops further out.
   for (const [rf, hw] of [[0.62, 6.5], [1.05, 7], [1.45, 6]] as [number, number][]) majors.push(ring(noise, oc, R * rf, 0.12, hw));
@@ -441,7 +442,7 @@ function oldCityPlan(ctx: PlanCtx): CityPlan {
       if (a.district === 'oldtown') return null;
       // Each housing scheme was planned on its own: its own grid angle.
       const ang = a.ang + r.range(-0.6, 0.6);
-      return { dir: [Math.cos(ang), Math.sin(ang)], origin: a.c, stepA: a.district === 'elite' ? 150 : 110, stepB: a.district === 'elite' ? 110 : 62, offA: r.range(0, 60), offB: r.range(0, 40), hw: a.district === 'elite' ? 4.5 : 4, irregular: false };
+      return { dir: [DM.cos(ang), DM.sin(ang)], origin: a.c, stepA: a.district === 'elite' ? 150 : 110, stepB: a.district === 'elite' ? 110 : 62, offA: r.range(0, 60), offB: r.range(0, 40), hw: a.district === 'elite' ? 4.5 : 4, irregular: false };
     },
     chamfer: 0,
     areaName: (a) => {

@@ -13,13 +13,14 @@
 import { massTop, type Bowl } from '../../spec';
 import { bowlPoint, bowlTop } from '../../mesher/bowlMesher';
 import { Site, jitter } from './site';
+import * as DM from '../../../core/dmath';
 
 export type StadiumDesign = 'classic' | 'bowl' | 'round' | 'horseshoe' | 'oculus' | 'domed' | 'athletics' | 'cricket';
 
 const TEAM = ['#1f6fb5', '#c0392b', '#27ae60', '#f1c40f', '#5b2c83', '#e67e22', '#0b8a8a', '#7a1f2b'];
 const TEAM2 = ['#f4f1ea', '#1e1f22', '#c9ccd1'];
 /** rot that makes a prop's front (-z local) face direction (fx, fz). */
-const facing = (fx: number, fz: number) => Math.atan2(-fx, -fz);
+const facing = (fx: number, fz: number) => DM.atan2(-fx, -fz);
 
 export function stadium(s: Site, forced?: StadiumDesign): void {
   const design = forced ?? s.rng.weighted<StadiumDesign>([
@@ -86,7 +87,7 @@ function classic(s: Site): void {
   const eh = sh * rng.range(0.6, 0.85);
   const stand = (x: number, z: number, rot: number, w: number, d: number, h: number) => {
     s.props.push({ kind: 'grandstand', x, y: 0.05, z, rot, color: team, color2: team2, w, d, h });
-    const along = Math.abs(Math.sin(rot)) < 0.5;
+    const along = Math.abs(DM.sin(rot)) < 0.5;
     s.reserved.push(along ? { x0: x - w / 2 - 1, x1: x + w / 2 + 1, z0: z - d / 2 - 1, z1: z + d / 2 + 1 } : { x0: x - d / 2 - 1, x1: x + d / 2 + 1, z0: z - w / 2 - 1, z1: z + w / 2 + 1 });
   };
   stand(cx, zc + pw / 2 + gap + sd / 2, 0, pl + 6, sd, sh);
@@ -126,8 +127,8 @@ function bowlStadium(s: Site, design: Exclude<StadiumDesign, 'classic'>): void {
     ax = hx;
     for (let i = 0; i <= 16; i++) {
       const ph = (i / 16) * (Math.PI / 2);
-      const x = hx - hz + hz * Math.cos(ph);
-      const z = hz * Math.sin(ph);
+      const x = hx - hz + hz * DM.cos(ph);
+      const z = hz * DM.sin(ph);
       ax = Math.max(ax, (x + 0.5) / Math.pow(1 - Math.pow(Math.min(0.999, z / az), power), 1 / power));
     }
   } else if (design !== 'cricket') {
@@ -223,7 +224,7 @@ function bowlStadium(s: Site, design: Exclude<StadiumDesign, 'classic'>): void {
     const n = design === 'cricket' ? 6 : 4;
     for (let i = 0; i < n; i++) {
       const t = Math.PI / n + (i * Math.PI * 2) / n;
-      if (gap && Math.abs(Math.atan2(Math.sin(t - gap.at), Math.cos(t - gap.at))) < gap.width / 2) continue;
+      if (gap && Math.abs(DM.atan2(DM.sin(t - gap.at), DM.cos(t - gap.at))) < gap.width / 2) continue;
       const [x, z] = at(t, depth + 2.5);
       s.props.push({ kind: 'floodlight', x, y: 0.05, z, rot: facing(cx - x, cz - z), color: '#9aa0a6', h: top + 20 });
     }

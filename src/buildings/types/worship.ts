@@ -28,6 +28,7 @@ import { RNG } from '../../core/rng';
 import { DEFAULT_DETAILS, massTop, type DetailOptions, type HouseModel, type Mass, type Rect, type WallSide, type WindowStyle } from '../spec';
 import { Site, jitter } from './civic/site';
 import { domeTop } from '../mesher/sacredMesher';
+import * as DM from '../../core/dmath';
 
 export type Faith = 'mosque' | 'church' | 'temple' | 'gurdwara' | 'buddhist';
 export type WorshipStyle =
@@ -610,7 +611,7 @@ function stupaTemple(s: Site): void {
   // Ring of small chortens round the walk.
   for (let k = 0; k < 8; k++) {
     const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
-    s.props.push({ kind: 'stupa', x: cx + Math.cos(a) * (r * 1.7 + 6), y: 0.05, z: zc + Math.sin(a) * (r * 1.7 + 6), rot: 0, color: white, color2: GOLD, w: 0.9 });
+    s.props.push({ kind: 'stupa', x: cx + DM.cos(a) * (r * 1.7 + 6), y: 0.05, z: zc + DM.sin(a) * (r * 1.7 + 6), rot: 0, color: white, color2: GOLD, w: 0.9 });
   }
   // Monastery (vihara) to one side.
   const mx0 = cx + r * 1.7 + 9;

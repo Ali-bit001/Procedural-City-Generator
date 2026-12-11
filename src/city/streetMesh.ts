@@ -34,6 +34,8 @@ export interface StreetScene {
   furniture: { group: THREE.Group; centre: THREE.Vector3 }[];
   /** Signalised junctions: node position and the signal heads (lit by the traffic system). */
   signals: { x: number; z: number; heads: SignalHead[] }[];
+  /** Metro entrances (the foot of the stairs): people walk in and go down. */
+  metros: { x: number; y: number; z: number }[];
 }
 
 export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize = 220): StreetScene {
@@ -55,6 +57,7 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
   };
   const inc = incidence(layout.roads.filter((r) => !r.rail));
   const signals: StreetScene['signals'] = [];
+  const metros: StreetScene['metros'] = [];
   for (const n of layout.nodes) {
     if (n.rail) continue;
     const heads = junctionSignals(furn(n.x, n.z), n, inc.get(nodeKey(n.x, n.z)) ?? []);
@@ -65,7 +68,7 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
   for (const p of layout.pads) {
     const c = centroid(p.pts);
     padMesh(at(c[0], c[1]), p);
-    padFurniture(furn(c[0], c[1]), p);
+    padFurniture(furn(c[0], c[1]), p, metros);
   }
   for (const b of builders.values()) {
     const g = b.build(mats.materials, mats.depthMaterials);
@@ -87,7 +90,7 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
     furniture.push({ group: g, centre: new THREE.Vector3((cx + 0.5) * chunkSize, 0, (cz + 0.5) * chunkSize) });
     root.add(g);
   }
-  return { root, furniture, signals };
+  return { root, furniture, signals, metros };
 }
 
 /** Point on a road at distance s from a, lateral offset `off` (+ = right of a->b), lifted by `lift`. */

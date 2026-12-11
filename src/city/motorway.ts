@@ -19,6 +19,7 @@ import { smoothstep } from '../terrain/noise';
 import type { P2 } from './graph';
 import type { Road } from './layout';
 import { astar, crossingsOf, cumOf, gradeUp, horizonAt, liftAround, smoothPath } from './railway';
+import * as DM from '../core/dmath';
 
 export interface MPt {
   x: number;
@@ -72,8 +73,8 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
   const cands: { I: P2; h: P2; link: Link; score: number; newLink: boolean }[] = [];
   const roomy = (I: P2) => {
     for (let r = 0; r <= 230; r += 46) for (let k = 0; k < 12; k++) {
-      const x = I[0] + Math.cos((k / 12) * Math.PI * 2) * r;
-      const z = I[1] + Math.sin((k / 12) * Math.PI * 2) * r;
+      const x = I[0] + DM.cos((k / 12) * Math.PI * 2) * r;
+      const z = I[1] + DM.sin((k / 12) * Math.PI * 2) * r;
       if (!dry(x, z) || (r <= 184 && inPolygon(x, z, cityPoly)) || others.some((p) => inPolygon(x, z, p))) return false;
     }
     return true;
@@ -109,9 +110,9 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
   // then on to the nearest town (or a short way out).
   {
     const towns = map.sites.filter((t) => t.kind === 'town');
-    const base = Math.atan2(-map.seaDir[1], -map.seaDir[0]);
+    const base = DM.atan2(-map.seaDir[1], -map.seaDir[0]);
     for (const turn of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
-      const d: P2 = [Math.cos(base + turn), Math.sin(base + turn)];
+      const d: P2 = [DM.cos(base + turn), DM.sin(base + turn)];
       let edge = 0;
       for (let r = 0; r < map.size; r += 10) {
         if (!inPolygon(city.x + d[0] * r, city.z + d[1] * r, cityPoly)) {
@@ -200,11 +201,11 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
     }
     const { I, h, link } = cand;
     for (const skew of [0, 0.3, -0.3]) {
-    const m: P2 = [-h[1] * Math.cos(skew) + h[0] * Math.sin(skew), h[0] * Math.cos(skew) + h[1] * Math.sin(skew)];
+    const m: P2 = [-h[1] * DM.cos(skew) + h[0] * DM.sin(skew), h[0] * DM.cos(skew) + h[1] * DM.sin(skew)];
     // Each end: the first dry map-edge point found by turning a ray off the motorway's direction.
     const edgeTarget = (dir: P2): P2 | null => {
       for (const turn of [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0, 1.25, -1.25]) {
-        const d: P2 = [dir[0] * Math.cos(turn) - dir[1] * Math.sin(turn), dir[0] * Math.sin(turn) + dir[1] * Math.cos(turn)];
+        const d: P2 = [dir[0] * DM.cos(turn) - dir[1] * DM.sin(turn), dir[0] * DM.sin(turn) + dir[1] * DM.cos(turn)];
         const tx = d[0] > 0 ? (half - 50 - I[0]) / d[0] : d[0] < 0 ? (-half + 50 - I[0]) / d[0] : Infinity;
         const tz = d[1] > 0 ? (half - 50 - I[1]) / d[1] : d[1] < 0 ? (-half + 50 - I[1]) / d[1] : Infinity;
         const p: P2 = [I[0] + d[0] * Math.min(tx, tz), I[1] + d[1] * Math.min(tx, tz)];
@@ -332,22 +333,22 @@ export function finishMotorway(map: TerrainMap, plan: MotorwayPlan, roads: Road[
     for (const sv of [-1, 1]) {
       // Loop ramp: 270 degrees round a centre in the quadrant, tangent to both roads.
       const C: P2 = [sx * (cEdge + R), sv * (mEdge + R)];
-      const am = Math.atan2(-sv, 0);
-      const ac = Math.atan2(0, -sx);
+      const am = DM.atan2(-sv, 0);
+      const ac = DM.atan2(0, -sx);
       let d = ac - am;
-      d = Math.atan2(Math.sin(d), Math.cos(d));
+      d = DM.atan2(DM.sin(d), DM.cos(d));
       const sweep = d - Math.sign(d) * Math.PI * 2;
       const loop: [number, number, number][] = []; // u, v, height fraction marker (-1 lead-in, 0..1 arc, 2 lead-out)
-      const tIn: P2 = [-Math.sin(am) * Math.sign(sweep), Math.cos(am) * Math.sign(sweep)];
-      const Tm: P2 = [C[0] + Math.cos(am) * R, C[1] + Math.sin(am) * R];
+      const tIn: P2 = [-DM.sin(am) * Math.sign(sweep), DM.cos(am) * Math.sign(sweep)];
+      const Tm: P2 = [C[0] + DM.cos(am) * R, C[1] + DM.sin(am) * R];
       for (let s = 50; s > 0; s -= 10) loop.push([Tm[0] - tIn[0] * s, Tm[1] - tIn[1] * s, -1]);
       const steps = 40;
       for (let k = 0; k <= steps; k++) {
         const a = am + (sweep * k) / steps;
-        loop.push([C[0] + Math.cos(a) * R, C[1] + Math.sin(a) * R, k / steps]);
+        loop.push([C[0] + DM.cos(a) * R, C[1] + DM.sin(a) * R, k / steps]);
       }
-      const Tc: P2 = [C[0] + Math.cos(ac) * R, C[1] + Math.sin(ac) * R];
-      const tOut: P2 = [-Math.sin(ac) * Math.sign(sweep), Math.cos(ac) * Math.sign(sweep)];
+      const Tc: P2 = [C[0] + DM.cos(ac) * R, C[1] + DM.sin(ac) * R];
+      const tOut: P2 = [-DM.sin(ac) * Math.sign(sweep), DM.cos(ac) * Math.sign(sweep)];
       for (let s = 8; s <= 32; s += 8) loop.push([Tc[0] + tOut[0] * s, Tc[1] + tOut[1] * s, 2]);
       const yEnd = crossY(Tc[1]);
       ramps.push(loop.map(([u, v, f]) => {

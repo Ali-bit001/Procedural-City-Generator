@@ -13,9 +13,14 @@
  * Ground equipment (prop convention: front at local -z): baggage tug and carts, belt loader, catering
  * truck on its scissor lift, fuel tanker, mobile passenger stairs, pushback tug, ground power unit,
  * cones.
+ *
+ * All in the toy style shared with the cars: bright plastic liveries, chunky tyres with white hubs, and round
+ * studs along the top of the fuselage, the wings and the flat tops of the ground equipment.
  */
 import * as THREE from 'three';
 import { LocalFrame, MeshBuilder, SHAPES, col } from '../buildings/mesher/MeshBuilder';
+import { toyStuds, toyWheel } from '../buildings/mesher/toyMesher';
+import { isToy, paint } from '../render/visualStyle';
 
 export type PlaneType = 'narrow' | 'wide' | 'jumbo' | 'regional';
 export interface Livery {
@@ -31,14 +36,14 @@ export interface PlaneSpec {
 }
 
 export const LIVERIES: Livery[] = [
-  { body: '#f4f4f2', tail: '#0b8a4d', stripe: '#0b8a4d', engine: '#f4f4f2', belly: '#d9d9d6' },
-  { body: '#f4f4f2', tail: '#c0392b', stripe: '#c0392b', engine: '#c0392b', belly: '#f4f4f2' },
-  { body: '#f4f4f2', tail: '#1f3f73', stripe: '#d4a017', engine: '#1f3f73', belly: '#1f3f73' },
-  { body: '#eef0f3', tail: '#e67e22', stripe: '#e67e22', engine: '#9aa0a6', belly: '#eef0f3' },
-  { body: '#f4f4f2', tail: '#8e44ad', stripe: '#8e44ad', engine: '#f4f4f2', belly: '#c9ccd1' },
-  { body: '#2c3e50', tail: '#2c3e50', stripe: '#d4a017', engine: '#d4a017', belly: '#2c3e50' },
-  { body: '#f4f4f2', tail: '#1f6fb5', stripe: '#1f6fb5', engine: '#1f6fb5', belly: '#9aa0a6' },
-  { body: '#f7f5ef', tail: '#7a1f2b', stripe: '#c9a648', engine: '#7a1f2b', belly: '#f7f5ef' },
+  { body: '#f4f4f2', tail: '#2fbf4f', stripe: '#2fbf4f', engine: '#f4f4f2', belly: '#d9dcdf' },
+  { body: '#f4f4f2', tail: '#e8352c', stripe: '#e8352c', engine: '#e8352c', belly: '#f4f4f2' },
+  { body: '#f4f4f2', tail: '#2f7de1', stripe: '#f5c21b', engine: '#2f7de1', belly: '#2f7de1' },
+  { body: '#f4f4f2', tail: '#ff8a1f', stripe: '#ff8a1f', engine: '#9aa3ad', belly: '#f4f4f2' },
+  { body: '#f4f4f2', tail: '#9b4dd6', stripe: '#9b4dd6', engine: '#f4f4f2', belly: '#d9dcdf' },
+  { body: '#2a2b2e', tail: '#2a2b2e', stripe: '#f5c21b', engine: '#f5c21b', belly: '#2a2b2e' },
+  { body: '#f4f4f2', tail: '#1fc4c4', stripe: '#1fc4c4', engine: '#1fc4c4', belly: '#9aa3ad' },
+  { body: '#f5c21b', tail: '#e8352c', stripe: '#e8352c', engine: '#f4f4f2', belly: '#f5c21b' },
 ];
 
 export interface PlaneDims {
@@ -86,9 +91,14 @@ export function planeDims(type: PlaneType): PlaneDims {
 const Z = new THREE.Vector3(0, 0, 1);
 const X = new THREE.Vector3(1, 0, 0);
 const DARK = col('#1d2a35');
-const TYRE = col('#232323');
-const STEEL = col('#8f959b');
-const GREY = col('#a9afb5');
+const STEEL = col('#9aa3ad');
+const GREY = col('#d5d9de');
+
+/** A big round stud (sized for an aircraft) at (x, y, z). */
+function stud(P: LocalFrame, x: number, y: number, z: number, r: number, c: THREE.Color): void {
+  if (!isToy()) return;
+  P.shape('solid', SHAPES.cylLow, x, y + r * 0.35, z, r, r * 0.7, r, c);
+}
 
 /**
  * Draw an aircraft into b0 through frame P0. `parts`: everything, the airframe only (gear retracted), or the
@@ -100,11 +110,11 @@ export function drawPlane(b0: MeshBuilder, P0: LocalFrame, spec: PlaneSpec, part
   const P = gearOnly ? new LocalFrame(b, 0, 0, 0, 0) : P0;
   const d = planeDims(spec.type);
   const lv = spec.livery;
-  const body = col(lv.body);
-  const tail = col(lv.tail);
-  const stripe = col(lv.stripe);
-  const engine = col(lv.engine);
-  const belly = col(lv.belly);
+  const body = paint(lv.body);
+  const tail = paint(lv.tail);
+  const stripe = paint(lv.stripe);
+  const engine = paint(lv.engine);
+  const belly = paint(lv.belly);
   const { len, r, yc } = d;
   const noseLen = r * 2.1;
   const tailLen = r * 3.4;
@@ -127,6 +137,12 @@ export function drawPlane(b0: MeshBuilder, P0: LocalFrame, spec: PlaneSpec, part
       const h = Math.min(1.9, r * 0.9);
       for (const zz of [dz - 0.45, dz + 0.45]) P.box('solid', s * (r - 0.02) - 0.035, wy - h * 0.55, zz - 0.04, s * (r - 0.02) + 0.035, wy + h * 0.45, zz + 0.04, GREY);
     }
+  }
+  // Two rows of studs along the crown of the fuselage.
+  {
+    const sr = Math.max(0.22, r * 0.13);
+    const pitch = sr * 3.4;
+    for (let z = zT + 1; z < zN - 0.5; z += pitch) for (const sx of [-0.32, 0.32]) stud(P, sx * r, yc + r * Math.sqrt(1 - sx * sx) - 0.04, z, sr, body);
   }
   // Cockpit windscreen wrapping the top of the nose.
   P.box('glass', -r * 0.72, yc + r * 0.32, zN + noseLen * 0.18, r * 0.72, yc + r * 0.58, zN + noseLen * 0.5, DARK);
@@ -161,6 +177,20 @@ export function drawPlane(b0: MeshBuilder, P0: LocalFrame, spec: PlaneSpec, part
     b.quad('solid', p(x0, a.y - a.th / 2, a.le), p(x0, a.y - a.th / 2, a.te), p(x1, c.y - c.th / 2, c.te), p(x1, c.y - c.th / 2, c.le), STEEL, P.dir(0, -1, 0));
     b.quad('solid', p(x0, a.y + a.th / 2, a.le), p(x0, a.y - a.th / 2, a.le), p(x1, c.y - c.th / 2, c.le), p(x1, c.y + c.th / 2, c.le), GREY, P.dir(0, 0, 1));
     b.quad('solid', p(x0, a.y + a.th / 2, a.te), p(x1, c.y + c.th / 2, c.te), p(x1, c.y - c.th / 2, c.te), p(x0, a.y - a.th / 2, a.te), STEEL, P.dir(0, 0, -1));
+    // Studs over the top of the wing, in rows across the chord.
+    {
+      const sr = Math.max(0.2, r * 0.11);
+      const pitch = sr * 3.6;
+      for (let ax = Math.abs(x0) + pitch * 0.6; ax < half - pitch * 0.4; ax += pitch) {
+        const x = s * ax;
+        const w = wingAt(x);
+        const rows = Math.max(1, Math.floor((w.chord - 0.4) / pitch));
+        for (let k = 0; k < rows; k++) {
+          const z = w.le - ((k + 0.5) * w.chord) / rows;
+          stud(P, x, w.y + w.th / 2 - 0.02, z, sr, GREY);
+        }
+      }
+    }
     // Winglets.
     if (spec.type === 'narrow' || spec.type === 'wide') {
       const wh = spec.type === 'wide' ? 2.6 : 2.0;
@@ -249,7 +279,7 @@ export function drawPlane(b0: MeshBuilder, P0: LocalFrame, spec: PlaneSpec, part
     // Nose gear.
     const nz = zN + noseLen * 0.1;
     PG.box('solid', -0.12, wr, nz - 0.12, 0.12, yc - r * 0.8, nz + 0.12, STEEL);
-    for (const s of [-1, 1]) PG.shape('solid', SHAPES.cylLow, s * 0.32, wr, nz, wr * 0.85, 0.28, wr * 0.85, TYRE, X);
+    for (const s of [-1, 1]) toyWheel(PG, s * 0.36, wr, nz, wr * 0.85, 0.3);
     // Main gear: under the wing roots (or the fuselage sponsons on the turboprop).
     const mz = d.wingLE - d.rootChord * 0.72;
     const mx = spec.type === 'regional' ? r * 1.05 : r * 1.25;
@@ -261,7 +291,7 @@ export function drawPlane(b0: MeshBuilder, P0: LocalFrame, spec: PlaneSpec, part
         PG.box('solid', x - 0.15, wr, mz - 0.15, x + 0.15, topY, mz + 0.15, STEEL);
         const axles = spec.type === 'narrow' || spec.type === 'regional' ? [mz] : spec.type === 'wide' ? [mz - 1.5, mz, mz + 1.5] : [mz - 0.8, mz + 0.8];
         if (axles.length > 1) PG.box('solid', x - 0.12, wr - 0.12, axles[0] - 0.2, x + 0.12, wr + 0.12, axles[axles.length - 1] + 0.2, STEEL);
-        for (const az of axles) for (const o of [-0.42, 0.42]) PG.shape('solid', SHAPES.cylLow, x + o, wr, az, wr, 0.34, wr, TYRE, X);
+        for (const az of axles) for (const o of [-0.44, 0.44]) toyWheel(PG, x + o, wr, az, wr, 0.36);
       }
     }
     if (d.highWing) for (const s of [-1, 1]) PG.box('solid', s * r * 0.6, wr * 0.4, mz - 1.6, s * r * 1.25, yc - r * 0.5, mz + 1.6, body); // sponsons
@@ -280,15 +310,17 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
   const at = F.p(x, y, z);
   const base = F.dir(0, 0, 1);
   const L = new LocalFrame(b, at.x, at.y, at.z, Math.atan2(base.x, base.z) + rot);
-  const wheel = (wx: number, wz: number, r = 0.32) => L.shape('solid', SHAPES.cylLow, wx, r, wz, r, 0.22, r, TYRE, X);
-  const yellow = col('#e0b228');
-  const white = col('#eef0f2');
+  const wheel = (wx: number, wz: number, r = 0.32) => toyWheel(L, wx, r, wz, r, 0.26);
+  const yellow = paint('#f5c21b');
+  const white = col('#f4f4f2');
   switch (kind) {
     case 'tug': {
       L.box('solid', -0.7, 0.3, -1.3, 0.7, 1.0, 1.3, yellow);
       L.box('solid', -0.65, 1.0, -0.2, 0.65, 1.05, 1.1, col('#3a3d40'));
       for (const px of [-0.6, 0.6]) for (const pz of [-0.15, 1.05]) L.box('solid', px - 0.04, 1.0, pz - 0.04, px + 0.04, 2.0, pz + 0.04, col('#3a3d40'));
       L.box('solid', -0.7, 2.0, -0.25, 0.7, 2.08, 1.15, yellow);
+      toyStuds(L, -0.7, 0.7, -0.25, 0.3, 2.08, yellow);
+      toyStuds(L, -0.7, 0.7, -1.3, -0.25, 1.0, yellow);
       L.box('lamp', -0.12, 2.08, 0.4, 0.12, 2.25, 0.6, col('#ffb02a'));
       for (const wx of [-0.62, 0.62]) for (const wz of [-0.85, 0.85]) wheel(wx, wz);
       break;
@@ -299,10 +331,11 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
       L.beam('solid', [0, 0.4, -1.4], [0, 0.35, -2.2], 0.08, col('#3a3d40'));
       // Bags and boxes, or a covered container.
       if (seed % 3 === 0) {
-        L.box('solid', -0.72, 0.5, -1.35, 0.72, 2.0, 1.35, col('#c9ccd1'));
-        L.box('solid', -0.74, 0.6, -1.0, 0.74, 1.8, 1.0, col('#e0b228'));
+        L.box('solid', -0.72, 0.5, -1.35, 0.72, 2.0, 1.35, col('#d5d9de'));
+        L.box('solid', -0.74, 0.6, -1.0, 0.74, 1.8, 1.0, yellow);
+        toyStuds(L, -0.72, 0.72, -1.35, 1.35, 2.0, col('#d5d9de'));
       } else {
-        const bags = ['#1f3f73', '#c0392b', '#2d2d2d', '#2e8b57', '#7a4a2a', '#8e44ad', '#d35400'];
+        const bags = ['#2f7de1', '#e8352c', '#2a2b2e', '#2fbf4f', '#7a4a2a', '#9b4dd6', '#ff8a1f'];
         for (let k = 0; k < 6; k++) {
           const bx = -0.4 + (k % 2) * 0.8;
           const bz = -0.95 + Math.floor(k / 2) * 0.95;
@@ -314,6 +347,7 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
     case 'beltLoader': {
       L.box('solid', -0.9, 0.3, -2.2, 0.9, 0.9, 2.2, white);
       L.box('solid', -0.6, 0.9, 1.0, 0.6, 2.0, 2.0, white);
+      toyStuds(L, -0.6, 0.6, 1.0, 2.0, 2.0, white);
       L.box('glass', -0.62, 1.3, 0.95, 0.62, 1.9, 1.98, DARK);
       // The belt rises towards the front (the hold door).
       L.beam('solid', [0, 1.0, 1.6], [0, Math.max(2.4, h), -3.8], 0.9, col('#2d2d2d'));
@@ -322,9 +356,10 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
       break;
     }
     case 'catering': {
-      const c = col(seed % 2 ? '#eef0f2' : '#1f6fb5');
+      const c = col(seed % 2 ? '#f4f4f2' : '#2f7de1');
       L.box('solid', -1.15, 0.45, -3.6, 1.15, 0.9, 3.6, col('#3a3d40'));
       L.box('solid', -1.1, 0.9, 2.2, 1.1, 2.6, 3.6, white);
+      toyStuds(L, -1.1, 1.1, 2.2, 3.6, 2.6, white, 0.6);
       L.box('glass', -1.05, 1.7, 3.55, 1.05, 2.4, 3.62, DARK);
       // Scissor lift and the box raised to the door.
       const top = Math.max(2.8, h);
@@ -337,6 +372,7 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
         }
       }
       L.box('solid', -1.2, top - 3.2, -3.6, 1.2, top - 0.6, 1.9, c);
+      toyStuds(L, -1.2, 1.2, -3.6, 1.9, top - 0.6, c, 0.7);
       L.box('solid', -1.0, top - 0.75, -4.4, 1.0, top - 0.6, -3.6, STEEL); // platform to the door
       for (const wx of [-1.0, 1.0]) for (const wz of [-2.6, 2.6]) wheel(wx, wz, 0.45);
       break;
@@ -344,9 +380,10 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
     case 'fuel': {
       L.box('solid', -1.2, 0.5, -4.8, 1.2, 0.9, 4.2, col('#3a3d40'));
       L.box('solid', -1.15, 0.9, 2.6, 1.15, 2.7, 4.2, white);
+      toyStuds(L, -1.15, 1.15, 2.6, 4.2, 2.7, white, 0.6);
       L.box('glass', -1.1, 1.8, 4.15, 1.1, 2.5, 4.22, DARK);
-      L.shape('solid', SHAPES.cyl, 0, 1.95, -1.2, 1.15, 7.0, 1.05, col('#dfe3e6'), Z);
-      L.box('solid', -1.17, 1.6, -4.6, 1.17, 1.9, 2.2, col('#c0392b'));
+      L.shape('solid', SHAPES.cyl, 0, 1.95, -1.2, 1.15, 7.0, 1.05, col('#f4f4f2'), Z);
+      L.box('solid', -1.17, 1.6, -4.6, 1.17, 1.9, 2.2, col('#e8352c'));
       L.box('lamp', -0.12, 2.7, 3.2, 0.12, 2.9, 3.4, col('#ffb02a'));
       for (const wx of [-1.05, 1.05]) for (const wz of [-3.8, -2.4, 3.2]) wheel(wx, wz, 0.48);
       break;
@@ -356,6 +393,7 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
       const top = Math.max(1.4, h);
       L.box('solid', -1.1, 0.45, -3.2, 1.1, 0.95, 3.8, white);
       L.box('solid', -1.05, 0.95, 2.4, 1.05, 2.4, 3.8, white);
+      toyStuds(L, -1.05, 1.05, 2.4, 3.8, 2.4, white, 0.6);
       L.box('glass', -1.0, 1.6, 3.75, 1.0, 2.3, 3.82, DARK);
       // Treads rising towards the front (local -z), a landing at the top, handrails and a canopy.
       const n = Math.max(4, Math.round(top / 0.19));
@@ -369,7 +407,7 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
       const zTop = 1.8 - run;
       L.box('solid', -0.8, top - 0.08, zTop - 1.6, 0.8, top, zTop, col('#9aa0a6'));
       for (const s of [-1, 1]) {
-        L.box('solid', s * 0.78 - 0.08, 0.95, zTop - 0.2, s * 0.78 + 0.08, top - 0.08, 1.9, col(seed % 2 ? '#1f6fb5' : '#e0b228'));
+        L.box('solid', s * 0.78 - 0.08, 0.95, zTop - 0.2, s * 0.78 + 0.08, top - 0.08, 1.9, col(seed % 2 ? '#2f7de1' : '#f5c21b'));
         L.beam('solid', [s * 0.8, 2.0, 1.8], [s * 0.8, top + 1.0, zTop], 0.06, STEEL);
         L.beam('solid', [s * 0.8, top + 1.0, zTop], [s * 0.8, top + 1.0, zTop - 1.5], 0.06, STEEL);
         L.beam('solid', [s * 0.8, top, zTop - 1.5], [s * 0.8, top + 2.2, zTop - 1.5], 0.07, STEEL);
@@ -381,6 +419,8 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
     case 'pushback': {
       L.box('solid', -1.5, 0.3, -3.0, 1.5, 1.3, 3.0, yellow);
       L.box('solid', -1.3, 1.3, 1.2, -0.1, 2.3, 2.6, yellow);
+      toyStuds(L, -1.5, 1.5, -3.0, 1.1, 1.3, yellow, 0.7);
+      toyStuds(L, -1.3, -0.1, 1.2, 2.6, 2.3, yellow, 0.6);
       L.box('glass', -1.25, 1.5, 1.15, -0.15, 2.2, 2.65, DARK);
       L.box('solid', -0.5, 0.5, -3.6, 0.5, 0.7, -3.0, STEEL); // tow bar
       L.box('lamp', -1.0, 2.3, 1.7, -0.6, 2.45, 2.0, col('#ffb02a'));
@@ -390,6 +430,7 @@ export function drawGse(b: MeshBuilder, F: LocalFrame, kind: GseKind, x: number,
     case 'gpu': {
       L.box('solid', -0.7, 0.3, -1.0, 0.7, 1.4, 1.0, yellow);
       L.box('solid', -0.72, 0.9, -0.6, 0.72, 1.2, 0.6, col('#3a3d40'));
+      toyStuds(L, -0.7, 0.7, -1.0, 1.0, 1.4, yellow);
       for (const wx of [-0.6, 0.6]) for (const wz of [-0.7, 0.7]) wheel(wx, wz, 0.22);
       break;
     }

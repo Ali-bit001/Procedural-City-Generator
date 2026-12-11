@@ -9,12 +9,14 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, MeshBuilder, SHAPES, col } from '../buildings/mesher/MeshBuilder';
+import { toyStuds } from '../buildings/mesher/toyMesher';
+import { paint } from './visualStyle';
 
 const PAINT: [string, string][] = [
-  ['#f4f1ea', '#c0392b'], // medical
-  ['#1f3f73', '#f4f1ea'], // police
-  ['#f2c94c', '#1e1f22'], // news
-  ['#1e1f22', '#c9a648'], // executive
+  ['#f4f4f2', '#e8352c'], // medical
+  ['#2f7de1', '#f4f4f2'], // police
+  ['#f5c21b', '#2a2b2e'], // news
+  ['#2a2b2e', '#f5c21b'], // executive
 ];
 
 function geom(draw: (L: LocalFrame) => void): THREE.BufferGeometry {
@@ -25,24 +27,34 @@ function geom(draw: (L: LocalFrame) => void): THREE.BufferGeometry {
   return (g.children[0] as THREE.Mesh).geometry;
 }
 
-/** Body (nose towards -z, skids on y = 0). */
+/** Body (nose towards -z, skids on y = 0), toy style: a blocky studded cabin on chunky skids. */
 function bodyGeometry(main: string, stripe: string): THREE.BufferGeometry {
   return geom((L) => {
-    const c = col(main);
-    const s = col(stripe);
+    const c = paint(main);
+    const s = paint(stripe);
     const dark = col('#1c2733');
-    const steel = col('#6b6e72');
-    L.shape('solid', SHAPES.sphere, 0, 1.55, -0.5, 1.05, 0.95, 1.7, c);
-    L.shape('solid', SHAPES.sphere, 0, 1.75, -1.25, 0.86, 0.62, 0.95, dark); // windscreen
-    L.box('solid', -1.06, 1.25, -0.6, 1.06, 1.45, 0.9, s); // stripe
-    L.beam('solid', [0, 1.65, 0.9], [0, 1.95, 6.3], 0.36, c);
-    L.box('solid', -0.05, 1.8, 5.9, 0.05, 3.1, 6.55, s); // fin
-    L.box('solid', -0.9, 1.95, 5.8, 0.9, 2.02, 6.2, c); // stabiliser
-    L.beam('solid', [0, 2.35, -0.2], [0, 2.85, -0.2], 0.22, steel); // mast
-    for (const x of [-0.85, 0.85]) {
-      L.beam('solid', [x, 0.06, -1.7], [x, 0.06, 1.5], 0.09, steel);
-      L.beam('solid', [x, 0.06, -1.9], [x, 0.22, -2.05], 0.09, steel);
-      for (const z of [-0.9, 0.7]) L.beam('solid', [x, 0.06, z], [x * 0.6, 0.9, z], 0.08, steel);
+    const steel = col('#9aa3ad');
+    // Cabin, sloping nose and its windscreen, side windows.
+    L.box('solid', -1.0, 0.75, -1.6, 1.0, 2.3, 1.0, c);
+    L.box('solid', -0.95, 0.75, -2.5, 0.95, 1.45, -1.6, c);
+    L.box('glass', -0.9, 1.45, -2.35, 0.9, 2.2, -1.6, dark);
+    for (const x of [-1.02, 1.02]) L.box('glass', x - 0.02, 1.5, -1.45, x + 0.02, 2.1, -0.2, dark);
+    L.box('solid', -1.03, 1.15, -1.55, 1.03, 1.4, 0.95, s); // stripe
+    // Engine housing on the roof, studded.
+    L.box('solid', -0.7, 2.3, -0.9, 0.7, 2.65, 0.8, c);
+    toyStuds(L, -0.7, 0.7, -0.9, 0.8, 2.65, c);
+    toyStuds(L, -1.0, 1.0, 0.8, 1.0, 2.3, c);
+    // Tail boom, fin and studded stabiliser.
+    L.box('solid', -0.28, 1.65, 1.0, 0.28, 2.15, 6.3, c);
+    L.box('solid', -0.08, 1.8, 5.8, 0.08, 3.2, 6.6, s);
+    L.box('solid', -0.95, 1.95, 5.75, 0.95, 2.08, 6.25, s);
+    toyStuds(L, -0.95, 0.95, 5.75, 6.25, 2.08, s);
+    L.beam('solid', [0, 2.65, -0.1], [0, 2.95, -0.1], 0.24, steel); // mast
+    // Chunky skids with turned-up toes on four struts.
+    for (const x of [-0.9, 0.9]) {
+      L.box('solid', x - 0.12, 0, -1.8, x + 0.12, 0.2, 1.5, steel);
+      L.box('solid', x - 0.12, 0.1, -2.15, x + 0.12, 0.3, -1.8, steel);
+      for (const z of [-1.0, 0.8]) L.box('solid', x * 0.75 - 0.08, 0.2, z - 0.08, x * 0.75 + 0.08, 0.8, z + 0.08, steel);
     }
   });
 }
@@ -50,8 +62,8 @@ function bodyGeometry(main: string, stripe: string): THREE.BufferGeometry {
 /** Main rotor: four blades round the y axis at the origin. */
 const ROTOR = () =>
   geom((L) => {
-    const c = col('#2b2b2b');
-    L.shape('solid', SHAPES.cylLow, 0, 0, 0, 0.3, 0.2, 0.3, col('#6b6e72'));
+    const c = col('#2a2b2e');
+    L.shape('solid', SHAPES.cylLow, 0, 0, 0, 0.36, 0.26, 0.36, col('#e8352c'));
     for (let k = 0; k < 4; k++) {
       const a = (k / 4) * Math.PI * 2;
       L.beam('solid', [Math.cos(a) * 0.25, 0, Math.sin(a) * 0.25], [Math.cos(a) * 5.4, -0.08, Math.sin(a) * 5.4], 0.28, c);

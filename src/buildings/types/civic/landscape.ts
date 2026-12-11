@@ -20,12 +20,13 @@ import {
   blobPoly, buildNetwork, distToWalks, furnishWalks, grow, inPoly, inRect, perimeterFence, plantClumps, polyBounds,
   type GNode, type Pt,
 } from './grounds';
+import * as DM from '../../../core/dmath';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const PLAY = ['#e74c3c', '#f1c40f', '#2e86de', '#27ae60', '#e67e22'];
 const overlap = (a: Rect, b: Rect, pad: number) => a.x0 < b.x1 + pad && a.x1 > b.x0 - pad && a.z0 < b.z1 + pad && a.z1 > b.z0 - pad;
 /** rot that makes a prop's front (-z local) face direction (fx, fz). */
-const facing = (fx: number, fz: number) => Math.atan2(-fx, -fz);
+const facing = (fx: number, fz: number) => DM.atan2(-fx, -fz);
 
 type Feature = 'fountain' | 'playground' | 'gazebo' | 'court' | 'statue' | 'toilets' | 'garden' | 'pond';
 const RADIUS: Record<Feature, [number, number]> = {
@@ -45,9 +46,9 @@ function buildFeature(s: Site, f: Feature, n: GNode, blockers: Rect[]): void {
       const a0 = rng.range(0, 6.28);
       for (let k = 0; k < nb; k++) {
         const a = a0 + (k / nb) * Math.PI * 2;
-        s.props.push({ kind: 'bench', x: x + Math.cos(a) * (r - 1.3), y: 0.05, z: z + Math.sin(a) * (r - 1.3), rot: facing(-Math.cos(a), -Math.sin(a)), color: '#6b4a33' });
+        s.props.push({ kind: 'bench', x: x + DM.cos(a) * (r - 1.3), y: 0.05, z: z + DM.sin(a) * (r - 1.3), rot: facing(-DM.cos(a), -DM.sin(a)), color: '#6b4a33' });
         const al = a + Math.PI / nb;
-        s.lights.push({ kind: 'post', x: x + Math.cos(al) * (r - 0.5), y: 0.05, z: z + Math.sin(al) * (r - 0.5), rot: 0 });
+        s.lights.push({ kind: 'post', x: x + DM.cos(al) * (r - 0.5), y: 0.05, z: z + DM.sin(al) * (r - 0.5), rot: 0 });
       }
       return;
     }
@@ -72,7 +73,7 @@ function buildFeature(s: Site, f: Feature, n: GNode, blockers: Rect[]): void {
       const a0 = rng.range(0, 6.28);
       for (let k = 0; k < nt; k++) {
         const a = a0 + (k / nt) * Math.PI * 2;
-        s.props.push({ kind: 'picnicTable', x: x + Math.cos(a) * 5.2, y: 0.05, z: z + Math.sin(a) * 5.2, rot: -a, color: '#8a6a4a' });
+        s.props.push({ kind: 'picnicTable', x: x + DM.cos(a) * 5.2, y: 0.05, z: z + DM.sin(a) * 5.2, rot: -a, color: '#8a6a4a' });
       }
       return;
     }
@@ -93,7 +94,7 @@ function buildFeature(s: Site, f: Feature, n: GNode, blockers: Rect[]): void {
     case 'statue': {
       s.plazas.push({ x, z, r, color: jitter('#cfc8bb', rng, 0.04) });
       s.props.push({ kind: 'statue', x, y: 0.05, z, rot: rng.range(0, 6.28), color: rng.pick(['#6b5a3a', '#4f7a6a', '#8a7a5a']) });
-      for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) if (rng.chance(0.6)) s.props.push({ kind: 'planter', x: x + Math.cos(a + 0.785) * (r - 1), y: 0.05, z: z + Math.sin(a + 0.785) * (r - 1), rot: -a, color: '#8f8a83', w: 1.2 });
+      for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) if (rng.chance(0.6)) s.props.push({ kind: 'planter', x: x + DM.cos(a + 0.785) * (r - 1), y: 0.05, z: z + DM.sin(a + 0.785) * (r - 1), rot: -a, color: '#8f8a83', w: 1.2 });
       return;
     }
     case 'toilets': {
@@ -114,7 +115,7 @@ function buildFeature(s: Site, f: Feature, n: GNode, blockers: Rect[]): void {
       const flower = rng.pick(['#e74c3c', '#f1c40f', '#e84393', '#9b59b6', '#ff8c42']);
       for (let k = 0; k < nb; k++) {
         const a = (k / nb) * Math.PI * 2;
-        s.props.push({ kind: 'gardenBed', x: x + Math.cos(a) * 4.8, y: 0.05, z: z + Math.sin(a) * 4.8, rot: -a - Math.PI / 2, color: '#6b4a33', color2: rng.chance(0.7) ? flower : rng.pick(PLAY) });
+        s.props.push({ kind: 'gardenBed', x: x + DM.cos(a) * 4.8, y: 0.05, z: z + DM.sin(a) * 4.8, rot: -a - Math.PI / 2, color: '#6b4a33', color2: rng.chance(0.7) ? flower : rng.pick(PLAY) });
       }
       return;
     }
@@ -122,7 +123,7 @@ function buildFeature(s: Site, f: Feature, n: GNode, blockers: Rect[]): void {
       s.water.push({ pts: blobPoly(rng, x, z, r * 0.7, r * 0.5, 18) });
       for (let k = 0; k < 4; k++) {
         const a = rng.range(0, 6.28);
-        s.props.push({ kind: 'rock', x: x + Math.cos(a) * r * 0.78, y: 0.03, z: z + Math.sin(a) * r * 0.58, rot: a, color: '#9a958a', w: rng.range(0.5, 1) });
+        s.props.push({ kind: 'rock', x: x + DM.cos(a) * r * 0.78, y: 0.03, z: z + DM.sin(a) * r * 0.58, rot: a, color: '#9a958a', w: rng.range(0.5, 1) });
       }
       return;
     }
@@ -134,7 +135,7 @@ const clearOfLake = (lake: Pt[] | undefined, x: number, z: number, r: number, pa
   if (!lake) return true;
   const g = grow(lake, pad);
   if (inPoly(x, z, g)) return false;
-  for (let k = 0; k < 8; k++) if (inPoly(x + Math.cos(k * 0.785) * r, z + Math.sin(k * 0.785) * r, g)) return false;
+  for (let k = 0; k < 8; k++) if (inPoly(x + DM.cos(k * 0.785) * r, z + DM.sin(k * 0.785) * r, g)) return false;
   return true;
 };
 
@@ -225,7 +226,7 @@ export function park(s: Site): void {
       s.props.push({ kind: 'planter', x, y: 0.05, z, rot: 0, color: '#a39d92', w: 1.4 });
       s.trees.push({ kind: 'round', x, z, scale: 1.25, rot: rng.range(0, 6.28), color: jitter('#4f8a3a', rng, 0.06), trunkColor: '#6b4a33' });
       const ba = rng.range(0, 6.28);
-      s.props.push({ kind: 'bench', x: x + Math.cos(ba) * 1.9, y: 0.05, z: z + Math.sin(ba) * 1.9, rot: facing(Math.cos(ba), Math.sin(ba)), color: '#6b4a33' });
+      s.props.push({ kind: 'bench', x: x + DM.cos(ba) * 1.9, y: 0.05, z: z + DM.sin(ba) * 1.9, rot: facing(DM.cos(ba), DM.sin(ba)), color: '#6b4a33' });
       break;
     }
   }

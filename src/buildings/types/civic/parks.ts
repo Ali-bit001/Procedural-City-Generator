@@ -122,3 +122,39 @@ export function utility(s: Site): void {
   s.props.push({ kind: 'acUnit', x: 6, y: massTop(s.masses[0]), z: 9, rot: 0, color: '#c9ccd1' });
   s.trees_({ x0: 0, x1: W, z0: 0, z1: 4 }, 3);
 }
+
+/**
+ * A graveyard: a whitewashed boundary wall with a gateway, a path up the middle, rows of headstones
+ * (some crosses) facing the same way, trees along the walls, and a caretaker's hut at the back.
+ */
+export function graveyard(s: Site): void {
+  const { rng, W, D } = s;
+  const wall = jitter(rng.pick(['#e9e4d6', '#d8cfbd', '#c9c2b4']), rng, 0.03);
+  const gate = W / 2;
+  s.fences.push({ kind: 'privacy', color: wall, height: 1.7, segments: [
+    { x0: 1, z0: 1, x1: gate - 2.2, z1: 1 }, { x0: gate + 2.2, z0: 1, x1: W - 1, z1: 1 },
+    { x0: 1, z0: 1, x1: 1, z1: D - 1 }, { x0: W - 1, z0: 1, x1: W - 1, z1: D - 1 }, { x0: 1, z0: D - 1, x1: W - 1, z1: D - 1 },
+  ] });
+  // Gate piers and the path.
+  for (const x of [gate - 2.7, gate + 1.9]) s.mass('unit', { x0: x, x1: x + 0.8, z0: 0.6, z1: 1.4 }, 1, 2.4, wall, { color: wall });
+  s.paths.push({ x0: gate - 1.4, x1: gate + 1.4, z0: 0, z1: D - 9 });
+  s.lights.push({ kind: 'post', x: gate - 3.2, y: 0.05, z: 0.4, rot: 0 });
+  // Caretaker's hut at the back, beside the path's end.
+  const hx = Math.min(W - 9, gate + 3);
+  const hut = s.mass('unit', { x0: hx, x1: hx + 6, z0: D - 8.5, z1: D - 3.5 }, 1, 3.0, wall, { color: '#7a4a2a' });
+  s.windows(hut, { bay: 3, w: 1, h: 1, sill: 1.2, style: 'plain', frame: '#3a3d40', litChance: 0.3 });
+  s.opening(hut, 'front', 0.5, 'door', 1.2, 2.2, '#5a3a22');
+  // Trees round the walls, cypress-like cones mostly.
+  s.trees_({ x0: 1.2, x1: 3.4, z0: 3, z1: D - 10 }, Math.max(2, Math.round(D / 12)), [['cone', 4], ['round', 1]]);
+  s.trees_({ x0: W - 3.4, x1: W - 1.2, z0: 3, z1: D - 10 }, Math.max(2, Math.round(D / 12)), [['cone', 4], ['round', 1]]);
+  // Rows of graves either side of the path.
+  const stone = rng.pick(['#a7a39a', '#bdb8ad', '#8f8b84']);
+  const cross = rng.chance(0.5) ? 0.3 : 0;
+  for (let z = 4.5; z < D - 10; z += 2.6) {
+    for (let x = 3.2; x < W - 2.6; x += 1.7) {
+      if (Math.abs(x - gate) < 2.4 || !rng.chance(0.78) || s.trees.some((t) => Math.abs(t.x - x) < 1.6 && Math.abs(t.z - z) < 1.8)) continue;
+      s.props.push({ kind: 'gravestone', x: x + rng.range(-0.1, 0.1), y: 0.05, z: z + 0.4, rot: rng.range(-0.06, 0.06), color: jitter(stone, rng, 0.07), n: rng.chance(cross) ? 1 : 0 });
+    }
+  }
+  s.height = 8;
+}

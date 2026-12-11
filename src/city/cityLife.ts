@@ -309,9 +309,31 @@ interface Person {
   y: number;
   z: number;
   yaw: number;
-  /** 0 look up, 1 photo, 2 wave, 3 chat, 4 cheer, 5 vendor, 6 wait at the kerb. */
+  /**
+   * 0 look up, 1 photo, 2 wave, 3 chat, 4 cheer, 5 vendor, 6 wait at the kerb, 7 queue, 8 bouncer,
+   * 9 breakdancer, 10 busker (guitar), 11 living statue, 12 juggler, 13 watching a show, 14 bucket drummer.
+   */
   kind: number;
   phase: number;
+  /** The group it's drawn with (shown near the camera only). */
+  g: number;
+  /** Out at night only. */
+  night?: boolean;
+  /** One colour all over (the living statue). */
+  tint?: string;
+}
+
+/** A cluster of people (a square, a club's queue): drawn and animated only near the camera. */
+interface Group {
+  c: THREE.Vector3;
+  shown: boolean;
+}
+
+/** Where a square is, for the camera and the labels. */
+export interface Square {
+  at: THREE.Vector3;
+  main: boolean;
+  site: number;
 }
 
 // ---------------------------------------------------------------- the layer
@@ -328,6 +350,12 @@ export class CityLife {
   readonly root = new THREE.Group();
   /** Centre of Starlight Square (for the camera and its label), if the city has one. */
   plaza: THREE.Vector3 | null = null;
+  /** Every square: Starlight Square and the towns' smaller ones. */
+  squares: Square[] = [];
+  /** A nightclub's door and the way its front faces (for the camera), if any. */
+  club: { at: THREE.Vector3; out: THREE.Vector3 } | null = null;
+  /** The street performers (for the camera). */
+  acts: { at: THREE.Vector3; out: THREE.Vector3; kind: number }[] = [];
   /** A roadside billboard (for the camera), if any. */
   billboard: THREE.Vector3 | null = null;
   count = 0;
@@ -347,9 +375,13 @@ export class CityLife {
   private staticGroup: THREE.Group | null = null;
   // Crowd.
   private people: Person[] = [];
+  private groups: Group[] = [];
   private parts: Partial<Record<PersonPart, THREE.InstancedMesh>> = {};
+  private balls: THREE.InstancedMesh | null = null;
+  private jugglers: number[] = [];
   private plastic = toyPlastic();
-  private crowdShown = true;
+  private night = false;
+  private nightChanged = false;
   // Sky.
   private beams: { mesh: THREE.Mesh; az: number; tilt: number; speed: number; phase: number }[] = [];
   private beamGroup = new THREE.Group();
@@ -365,7 +397,13 @@ export class CityLife {
     this.seed = o.seed;
     const rng = new RNG(hashSeed(o.seed, 0x11fe));
     const city = o.map.sites.find((s) => s.kind === 'city');
-    if (city) this.square(o, rng.fork(1), city);
+    if (city) this.square(o, rng.fork(1), city, o.map.sites.indexOf(city), true);
+    // The towns' own (smaller) squares.
+    o.map.sites.forEach((site, si) => {
+      if (site.kind === 'town') this.square(o, rng.fork(10 + si), site, si, false);
+    });
+    this.nightlife(o, rng.fork(6));
+    this.figures(rng.fork(7));
     this.roadside(o, rng.fork(2));
     if (city) {
       this.makeBlimp(o, rng.fork(3), city);
@@ -447,7 +485,11 @@ export class CityLife {
 
   // ---------------------------------------------------------------- Starlight Square
 
-  private square(o: CityLifeOptions, rng: RNG, city: { x: number; z: number; r: number }): void {
+  /**
+   * A square of screens round the busiest crossroads of a site: Starlight Square in the city (main), a
+   * smaller market square with a few screens in each town.
+   */
+  private square(o: CityLifeOptions, rng: RNG, city: { x: number; z: number; r: number }, site: number, main: boolean): void {
     const { layout, chunks } = o;
     // The busiest downtown crossroads: most tall commercial frontage round a junction of 3+ streets.
     const streets = layout.roads.filter((r) => !r.rail);
@@ -458,7 +500,7 @@ export class CityLife {
     const fronts = layout.lots
       .map((lot, i) => {
         const w = W[lot.plan.kind] ?? 0;
-        if (!w || lot.site < 0) return null;
+        if (!w || lot.site !== site) return null;
         const p = new THREE.Vector3(lot.plan.w / 2, 0, 0).applyMatrix4(lot.matrix);
         if (Math.hypot(p.x - city.x, p.z - city.z) > city.r * 0.6) return null;
         return { i, x: p.x, z: p.z, w: w * (lot.district === 'cbd' ? 1.6 : lot.district === 'inner' ? 1 : 0.6) };
@@ -481,8 +523,10 @@ export class CityLife {
         best = nd;
       }
     }
-    if (!best) return;
-    this.plaza = new THREE.Vector3(best.x, best.y, best.z);
+    if (!best || bestScore < (main ? 4 : 2.5)) return;
+    const at = new THREE.Vector3(best.x, best.y, best.z);
+    if (main) this.plaza = at;
+    this.squares.push({ at, main, site });
     const P = best;
     // Is a point on a street or its sidewalk?
     const onStreet = (x: number, z: number) =>
@@ -495,18 +539,19 @@ export class CityLife {
       });
     const nAds = AD_COUNTS.landscape;
     const nTall = AD_COUNTS.portrait;
-    const near = fronts.filter((f) => Math.hypot(f.x - P.x, f.z - P.z) < 120).sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z));
+    const reach = main ? 120 : 70;
+    const near = fronts.filter((f) => Math.hypot(f.x - P.x, f.z - P.z) < reach).sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z));
     const crowdLots: { lot: CityLot; close: boolean }[] = [];
     for (const f of near) {
       const lot = layout.lots[f.i];
       const m = chunks.ensureModel(f.i);
       this.plazaLots.add(f.i);
       const dist = Math.hypot(f.x - P.x, f.z - P.z);
-      const close = dist < 70;
+      const close = dist < (main ? 70 : 45);
       crowdLots.push({ lot, close });
       const L = new LocalFrame(this.hardware, lot.matrix.elements[12], lot.matrix.elements[13], lot.matrix.elements[14], lotRot(lot));
       // Fewer screens further out, so the square is the brightest spot.
-      const maxScreens = close ? 5 : dist < 110 ? 3 : 1;
+      const maxScreens = main ? (close ? 5 : dist < 110 ? 3 : 1) : close ? 2 : 1;
       const blades = new Set<string>(); // one blade sign per building corner
       // Screens on the front and on any side that faces a street (corner buildings).
       const sides: Side[] = ['front'];
@@ -533,7 +578,7 @@ export class CityLife {
           return lotQuad(lot, c[0], yc, c[1], yaw, w, h);
         };
         // A news ticker band along the wall above the shop signs.
-        if (close && Wd > 12 && rng.chance(0.55)) {
+        if (close && Wd > 12 && rng.chance(main ? 0.55 : 0.3)) {
           const ty = Math.max(wl.y0 + 1.2, 7.4);
           const tw = Wd - 0.6;
           bezel(0.2, Wd - 0.2, ty - 0.2, ty + 1.5, dw + 0.4);
@@ -579,7 +624,7 @@ export class CityLife {
         const sb = rng.chance(0.5) ? 0.6 : Wd - 0.6;
         const bp = wallP(wl, sb, 0);
         const bk = `${Math.round(bp[0])},${Math.round(bp[1])}`;
-        if (close && wl.y1 > 22 && !blades.has(bk) && rng.chance(0.45)) {
+        if (close && wl.y1 > 22 && !blades.has(bk) && rng.chance(main ? 0.45 : 0.3)) {
           blades.add(bk);
           const bh = Math.min(16, wl.y1 - 12);
           const bw = bh / 2;
@@ -591,6 +636,9 @@ export class CityLife {
         }
       }
     }
+    const g = this.groups.push({ c: at, shown: false }) - 1;
+    this.crowd(crowdLots, rng, g, main);
+    if (!main) return;
     // Searchlights on the roofs of the tallest buildings round the square.
     const tall = crowdLots
       .filter((c) => c.close)
@@ -624,48 +672,67 @@ export class CityLife {
     }
     this.beamGroup.visible = false;
     this.root.add(this.beamGroup);
-    this.crowd(crowdLots, rng);
   }
 
-  /** People standing about on the sidewalks round the square, food carts at the kerb. */
-  private crowd(lots: { lot: CityLot; close: boolean }[], rng: RNG): void {
+  /**
+   * People standing about on the sidewalks round a square, food carts at the kerb, street performers
+   * with a ring of watchers, and more people out at night.
+   */
+  private crowd(lots: { lot: CityLot; close: boolean }[], rng: RNG, g: number, main: boolean): void {
     const carts: { lot: CityLot; x: number }[] = [];
+    // Street performers first (on the wider close fronts), so the rest of the crowd leaves them room.
+    const acts = main ? [9, 10, 12, 11, 14] : rng.chance(0.5) ? [10, 11] : [12, 9];
+    const stages = new Map<CityLot, number>();
+    const wide = lots.filter((l) => l.close && l.lot.plan.w > 13);
+    for (let k = 0; k < Math.min(main ? 4 : 1 + rng.int(0, 1), wide.length); k++) {
+      const { lot } = wide[Math.floor((k * wide.length) / Math.min(main ? 4 : 2, wide.length))];
+      if (stages.has(lot)) continue;
+      const px = lot.plan.w / 2 + rng.range(-2, 2);
+      stages.set(lot, px);
+      this.performer(lot, px, acts[k % acts.length], rng, g);
+    }
     for (const { lot, close } of lots) {
       const w = lot.plan.w;
       const y = lot.matrix.elements[13];
       const at = (x: number, z: number) => new THREE.Vector3(x, 0, z).applyMatrix4(lot.matrix);
       const rot = lotRot(lot);
-      const density = close ? 0.5 : 0.22;
-      // Along the building line, facing out to the street and the screens across it.
+      const stage = stages.get(lot);
+      const free = (x: number) => stage === undefined || Math.abs(x - stage) > 3.2;
+      const density = (close ? 0.5 : 0.22) * (main ? 1 : 0.7);
+      // Along the building line, facing out to the street and the screens across it (more at night).
       for (let x = 1.2; x < w - 1.2; x += 1.3) {
-        if (rng.next() > density) continue;
+        if (!free(x)) continue;
+        const r = rng.next();
+        if (r > density + 0.25) continue;
         const p = at(x + rng.range(-0.3, 0.3), rng.range(-0.55, -0.15));
         const kind = rng.weighted([[0, 4], [1, 3], [2, 1.2], [4, 0.8]] as const);
-        this.people.push({ x: p.x, y, z: p.z, yaw: rot + Math.PI + rng.range(-0.6, 0.6), kind, phase: rng.range(0, 100) });
+        this.people.push({ x: p.x, y, z: p.z, yaw: rot + Math.PI + rng.range(-0.6, 0.6), kind, phase: rng.range(0, 100), g, night: r > density });
       }
       // Little groups chatting, a step out from the wall.
-      for (let g = 0; g < (close ? 2 : 1); g++) {
+      for (let k = 0; k < (close ? 3 : 1); k++) {
         if (!rng.chance(0.7)) continue;
         const gx = rng.range(2, w - 2);
+        if (!free(gx)) continue;
         const n = rng.int(2, 3);
-        for (let k = 0; k < n; k++) {
-          const a = (k / n) * Math.PI * 2;
+        const night = k === 2;
+        for (let q = 0; q < n; q++) {
+          const a = (q / n) * Math.PI * 2;
           const p = at(gx + Math.cos(a) * 0.55, -0.6 + Math.sin(a) * 0.3);
-          const q = at(gx, -0.6);
-          this.people.push({ x: p.x, y, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z), kind: 3, phase: rng.range(0, 100) });
+          const c = at(gx, -0.6);
+          this.people.push({ x: p.x, y, z: p.z, yaw: Math.atan2(c.x - p.x, c.z - p.z), kind: 3, phase: rng.range(0, 100), g, night });
         }
       }
       if (!close) continue;
       // Waiting at the kerb near the corners (to cross), facing the road.
       for (const end of [0, 1]) {
-        const n = rng.int(1, 4);
+        const n = rng.int(1, main ? 4 : 2);
         for (let k = 0; k < n; k++) {
           const x = end ? w - 1.5 - k * 0.8 : 1.5 + k * 0.8;
           const p = at(x, -2.35 + rng.range(-0.15, 0.15));
-          this.people.push({ x: p.x, y, z: p.z, yaw: rot + Math.PI + rng.range(-0.3, 0.3), kind: 6, phase: rng.range(0, 100) });
+          this.people.push({ x: p.x, y, z: p.z, yaw: rot + Math.PI + rng.range(-0.3, 0.3), kind: 6, phase: rng.range(0, 100), g });
         }
       }
-      if (w > 14 && rng.chance(0.45) && carts.length < 5) carts.push({ lot, x: w / 2 + rng.range(-w / 5, w / 5) });
+      if (w > 14 && stage === undefined && rng.chance(0.45) && carts.length < (main ? 5 : 2)) carts.push({ lot, x: w / 2 + rng.range(-w / 5, w / 5) });
     }
     // Food carts: a steel cart with a striped umbrella, the vendor behind it.
     const stripes = [['#e8352c', '#f5c21b'], ['#2f7de1', '#f4f4f2'], ['#2fbf4f', '#f4f4f2'], ['#ff8a1f', '#f4f4f2']];
@@ -684,13 +751,185 @@ export class CityLife {
         const a1 = ((k + 1) / 8) * Math.PI * 2;
         L.poly('solid', [[c.x, 2.85, z], [c.x + Math.cos(a0) * 1.35, 2.4, z + Math.sin(a0) * 1.35], [c.x + Math.cos(a1) * 1.35, 2.4, z + Math.sin(a1) * 1.35]], col(k % 2 ? a : b), [0, 1, 0]);
       }
-      // Boxes of goods, a little sign.
+      // Boxes of goods, a little sign (lit at night).
       L.box('solid', c.x - 0.7, 1.22, z - 0.3, c.x - 0.2, 1.45, z + 0.3, col('#f4f4f2'));
       L.box('lamp', c.x + 0.1, 1.22, z - 0.35, c.x + 0.8, 1.6, z - 0.31, col(a));
       const v = new THREE.Vector3(c.x, 0, z + 0.95).applyMatrix4(c.lot.matrix);
-      this.people.push({ x: v.x, y: e[13], z: v.z, yaw: lotRot(c.lot) + Math.PI, kind: 5, phase: rng.range(0, 100) });
+      this.people.push({ x: v.x, y: e[13], z: v.z, yaw: lotRot(c.lot) + Math.PI, kind: 5, phase: rng.range(0, 100), g });
     }
-    // The instanced figures.
+  }
+
+  /**
+   * A street performer on the sidewalk in front of a lot (at x along its front), their props, and a
+   * ring of people watching.
+   */
+  private performer(lot: CityLot, x: number, kind: number, rng: RNG, g: number): void {
+    const e = lot.matrix.elements;
+    const rot = lotRot(lot);
+    const y = e[13];
+    const at = (lx: number, lz: number) => new THREE.Vector3(lx, 0, lz).applyMatrix4(lot.matrix);
+    const pz = kind === 9 ? -1.5 : -0.8;
+    const P = at(x, pz);
+    const yaw = rot + Math.PI; // facing the street
+    // The performer's own frame: +z is the way they face.
+    const F = new LocalFrame(this.hardware, P.x, y, P.z, yaw);
+    const me: Person = { x: P.x, y, z: P.z, yaw, kind, phase: rng.range(0, 100), g };
+    this.acts.push({ at: new THREE.Vector3(P.x, y, P.z), out: new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)), kind });
+    switch (kind) {
+      case 9: // breakdancer: a square of cardboard, a boombox beside it
+        F.box('solid', -0.95, 0.01, -0.95, 0.95, 0.03, 0.95, col('#b08a5a'));
+        F.box('solid', 1.15, 0, -0.2, 1.65, 0.3, 0.05, col('#2a2b2e'));
+        for (const sx of [1.27, 1.53]) F.shape('solid', SHAPES.cyl, sx, 0.15, 0.055, 0.09, 0.02, 0.09, col('#8f959b'), new THREE.Vector3(0, 0, 1));
+        break;
+      case 10: // busker: a guitar across the body, an open case for coins
+        F.box('solid', -0.32, 0.78, 0.16, 0.12, 1.22, 0.28, col('#b5651d'));
+        F.shape('solid', SHAPES.cyl, -0.1, 1.0, 0.285, 0.07, 0.01, 0.07, col('#2a1d12'), new THREE.Vector3(0, 0, 1));
+        F.beam('solid', [0.1, 1.08, 0.22], [0.75, 1.35, 0.22], 0.045, col('#5a3a1a'));
+        F.box('solid', -0.45, 0, 0.8, 0.45, 0.1, 1.15, col('#2a2b2e'));
+        F.box('solid', -0.4, 0.1, 0.84, 0.4, 0.11, 1.11, col('#a3232a'));
+        F.box('solid', -0.45, 0.1, 1.15, 0.45, 0.45, 1.2, col('#2a2b2e'));
+        break;
+      case 11: {
+        // living statue: painted all over, on a plinth, a hat for coins
+        me.y += 0.55;
+        me.tint = rng.chance(0.5) ? '#d4af37' : '#c0c4c8';
+        F.box('solid', -0.45, 0, -0.45, 0.45, 0.55, 0.45, col('#e8e2cf'));
+        F.shape('solid', SHAPES.cyl, 0, 0.06, 0.85, 0.2, 0.12, 0.2, col('#1d1d1f'));
+        break;
+      }
+      case 12: // juggler (the balls are animated), a hat on the ground
+        F.shape('solid', SHAPES.cyl, 0.5, 0.06, 0.7, 0.2, 0.12, 0.2, col('#1d1d1f'));
+        this.jugglers.push(this.people.length);
+        break;
+      case 14: // drummer: three upturned buckets
+        for (const [bx, r] of [[-0.42, 0.18], [0, 0.2], [0.42, 0.17]] as const) {
+          F.shape('solid', SHAPES.cyl, bx, 0.24, 0.55, r, 0.48, r, col(bx === 0 ? '#ff8a1f' : '#f4f4f2'));
+          F.shape('solid', SHAPES.cyl, bx, 0.485, 0.55, r * 0.95, 0.01, r * 0.95, col('#2a2b2e'));
+        }
+        break;
+    }
+    this.people.push(me);
+    // Watchers: a flattened arc round the act on the sidewalk (wide along the building line, as deep as
+    // the sidewalk allows), the front left open towards the street.
+    const n = rng.int(main(kind) ? 6 : 4, main(kind) ? 10 : 7);
+    const rad = kind === 9 ? 2.4 : 1.8;
+    const room = Math.max(0.6, pz + 2.8); // to the kerb
+    for (let k = 0; k < n; k++) {
+      const side = k % 2 ? 1 : -1;
+      const row = Math.floor(k / 2);
+      const a = side * (0.75 + (row % 3) * 0.42 + rng.range(-0.06, 0.06));
+      const ring = Math.floor(row / 3) * 0.85;
+      const lx = x + Math.sin(a) * (rad + 0.4 + ring);
+      const lz = Math.min(-0.35, Math.max(-2.75, pz - Math.cos(a) * Math.min(rad + ring, room)));
+      const q = at(lx, lz);
+      const face = Math.atan2(P.x - q.x, P.z - q.z);
+      const night = k >= n - 2;
+      this.people.push({ x: q.x, y, z: q.z, yaw: face + rng.range(-0.15, 0.15), kind: rng.chance(0.25) ? 1 : 13, phase: rng.range(0, 100), g, night });
+    }
+    function main(k: number) {
+      return k === 9 || k === 12;
+    }
+  }
+
+  /**
+   * Night spots: clubs and bars on the busy streets get a neon sign over the door and, at night, a queue
+   * behind a rope with a bouncer at the door and people chatting outside.
+   */
+  private nightlife(o: CityLifeOptions, rng: RNG): void {
+    const { layout, chunks } = o;
+    const NEON = ['#ff2fb4', '#2fe6ff', '#b45cff', '#ffe14a', '#ff5a3a', '#4aff8a'];
+    const spots: number[] = [];
+    layout.lots.forEach((lot, i) => {
+      const k = lot.plan.kind;
+      if (k !== 'retail' && k !== 'midrise' && k !== 'hotel' && k !== 'tower') return;
+      const d = lot.district;
+      const p = d === 'cbd' ? 0.22 : d === 'inner' || d === 'oldtown' || d === 'markaz' ? 0.14 : d === 'townCenter' ? 0.18 : 0;
+      if (p && lot.plan.w > 11 && rng.next() < p) spots.push(i);
+    });
+    // Closest to the squares first; at most 36.
+    const sq = this.squares.map((s) => s.at);
+    const dSq = (i: number) => Math.min(Infinity, ...sq.map((c) => Math.hypot(layout.lots[i].matrix.elements[12] - c.x, layout.lots[i].matrix.elements[14] - c.z)));
+    spots.sort((a, b) => dSq(a) - dSq(b));
+    let made = 0;
+    for (const i of spots) {
+      if (made >= 36 || this.plazaLots.has(i)) continue;
+      const lot = layout.lots[i];
+      const m = chunks.ensureModel(i);
+      const w = lot.plan.w;
+      // A door on the front wall (the nearest ground-floor mass to the street that spans it).
+      let x = 0;
+      let wz = Infinity;
+      let top = 0;
+      for (let tries = 0; tries < 4 && !Number.isFinite(wz); tries++) {
+        x = rng.range(3.5, w - 3.5);
+        for (const ms of m.masses) {
+          if (ms.rect.x0 > x - 1.2 || ms.rect.x1 < x + 1.2 || ms.baseY > 1) continue;
+          if (ms.rect.z0 < wz) {
+            wz = ms.rect.z0;
+            top = massTop(ms);
+          }
+        }
+      }
+      if (!Number.isFinite(wz) || wz > 8 || top < 3.6) continue;
+      const sy = Math.min(3.2, top - 0.9); // the sign's foot
+      const out = Math.max(0, ...[...m.balconies, ...(m.fireEscapes ?? [])].map((b) => (Math.abs(b.cz - wz) < 3 ? b.depth : 0)));
+      if (out > 0.6) continue;
+      const e = lot.matrix.elements;
+      const rot = lotRot(lot);
+      const y = e[13];
+      const L = new LocalFrame(this.hardware, e[12], y, e[14], rot);
+      const neon = col(rng.pick(NEON));
+      const sw = rng.range(2.6, 4.2);
+      // Neon sign and the strip round the door.
+      L.box('solid', x - sw / 2 - 0.1, sy - 0.15, wz - 0.22, x + sw / 2 + 0.1, sy + 0.85, wz, col('#141619'));
+      L.box('lamp', x - sw / 2, sy, wz - 0.26, x + sw / 2, sy + 0.7, wz - 0.2, neon);
+      const dh = Math.min(2.7, sy - 0.3);
+      for (const sx of [-0.9, 0.9]) L.box('lamp', x + sx - 0.05, 0, wz - 0.12, x + sx + 0.05, dh, wz - 0.04, neon);
+      L.box('lamp', x - 0.95, dh - 0.1, wz - 0.12, x + 0.95, dh, wz - 0.04, neon);
+      // Rope line: stanchions along the sidewalk with a red rope.
+      const dir = rng.chance(0.5) ? 1 : -1;
+      const len = Math.min(rng.range(5, 8), dir > 0 ? w - x - 1 : x - 1);
+      if (len < 3) continue;
+      const rz = Math.min(wz, 0) - 1.5;
+      const posts: number[] = [];
+      for (let d = 1.2; d <= len; d += 1.4) posts.push(x + dir * d);
+      for (const px of posts) {
+        L.shape('solid', SHAPES.cyl, px, 0.03, rz, 0.16, 0.06, 0.16, col('#c9a227'));
+        L.shape('solid', SHAPES.cyl, px, 0.5, rz, 0.035, 0.95, 0.035, col('#c9a227'));
+      }
+      for (let k = 0; k + 1 < posts.length; k++) L.beam('solid', [posts[k], 0.9, rz], [posts[k + 1], 0.9, rz], 0.035, col('#a3232a'));
+      const gi = this.groups.push({ c: new THREE.Vector3(e[12], y, e[14]), shown: false }) - 1;
+      if (!this.club) {
+        const c = new THREE.Vector3(x, 0, rz).applyMatrix4(lot.matrix);
+        this.club = { at: new THREE.Vector3(c.x, y, c.z), out: new THREE.Vector3(-Math.sin(rot), 0, -Math.cos(rot)) };
+      }
+      const at = (lx: number, lz: number) => new THREE.Vector3(lx, 0, lz).applyMatrix4(lot.matrix);
+      // The bouncer by the door, arms folded.
+      const bp = at(x - dir * 1.3, Math.min(wz, 0) - 0.5);
+      this.people.push({ x: bp.x, y, z: bp.z, yaw: rot + Math.PI - dir * 0.5, kind: 8, phase: rng.range(0, 100), g: gi, night: true });
+      // The queue between the wall and the rope, facing the door.
+      const qn = Math.min(posts.length * 2, rng.int(4, 10));
+      for (let k = 0; k < qn; k++) {
+        const q = at(x + dir * (1.4 + k * 0.75) + rng.range(-0.1, 0.1), rz + 0.6 + rng.range(-0.15, 0.15));
+        this.people.push({ x: q.x, y, z: q.z, yaw: rot + (dir > 0 ? -Math.PI / 2 : Math.PI / 2) + rng.range(-0.3, 0.3), kind: rng.chance(0.3) ? 3 : 7, phase: rng.range(0, 100), g: gi, night: true });
+      }
+      // A few chatting outside, on the far side of the door.
+      const n = rng.int(2, 4);
+      const cx = x - dir * 3.2;
+      if (cx > 1.5 && cx < w - 1.5) {
+        for (let k = 0; k < n; k++) {
+          const a = (k / n) * Math.PI * 2;
+          const q = at(cx + Math.cos(a) * 0.55, rz + 0.3 + Math.sin(a) * 0.35);
+          const c = at(cx, rz + 0.3);
+          this.people.push({ x: q.x, y, z: q.z, yaw: Math.atan2(c.x - q.x, c.z - q.z), kind: 3, phase: rng.range(0, 100), g: gi, night: true });
+        }
+      }
+      made++;
+    }
+  }
+
+  /** The instanced figures for every person collected (squares, performers, night spots). */
+  private figures(rng: RNG): void {
     const n = this.people.length;
     if (!n) return;
     const geo = personGeometries();
@@ -710,37 +949,78 @@ export class CityLife {
     const leg = make('leg', 2);
     const pick = (a: string[]) => new THREE.Color(rng.pick(a));
     this.people.forEach((p, i) => {
-      const skin = pick(SKIN);
-      const shirt = p.kind === 5 ? new THREE.Color('#f4f4f2') : pick(SHIRT);
+      const t = p.tint ? new THREE.Color(p.tint) : null;
+      const skin = t ?? pick(SKIN);
+      const shirt = t ?? (p.kind === 5 ? new THREE.Color('#f4f4f2') : p.kind === 8 ? new THREE.Color('#1d1d1f') : pick(SHIRT));
       head.setColorAt(i, skin);
-      hair.setColorAt(i, pick(HAIR));
+      hair.setColorAt(i, t ?? (p.kind === 8 ? new THREE.Color('#1d1d1f') : pick(HAIR)));
       torso.setColorAt(i, shirt);
-      const armC = rng.chance(0.5) ? skin : shirt;
-      const pants = pick(PANTS);
+      const armC = t ?? (p.kind === 8 || rng.chance(0.5) ? shirt : skin);
+      const pants = t ?? (p.kind === 8 ? new THREE.Color('#2a2b2e') : pick(PANTS));
       for (const s of [0, 1]) {
         arm.setColorAt(i * 2 + s, armC);
         leg.setColorAt(i * 2 + s, pants);
       }
     });
-    this.poseCrowd();
+    // Juggling balls: three each.
+    if (this.jugglers.length) {
+      const bg = new THREE.SphereGeometry(0.075, 8, 6);
+      const mat = new THREE.MeshStandardMaterial({ roughness: 0.4 });
+      this.materials.push(mat);
+      this.balls = new THREE.InstancedMesh(bg, mat, this.jugglers.length * 3);
+      this.balls.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.balls.frustumCulled = false;
+      const BC = ['#e8352c', '#f5c21b', '#2f7de1', '#2fbf4f', '#ff6fae'];
+      for (let i = 0; i < this.jugglers.length * 3; i++) this.balls.setColorAt(i, new THREE.Color(BC[i % BC.length]));
+      this.root.add(this.balls);
+    }
+    // Everyone starts hidden; update() shows the groups near the camera.
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) {
+      const im = this.parts[k]!;
+      for (let i = 0; i < im.count; i++) im.setMatrixAt(i, zero);
+    }
+    if (this.balls) for (let i = 0; i < this.balls.count; i++) this.balls.setMatrixAt(i, zero);
   }
 
-  private poseCrowd(): void {
+  /** Pose everyone in a shown group (and hide the rest: far groups, night people by day). */
+  private poseCrowd(force = false): void {
     const P = this.parts;
     if (!P.head) return;
     const t = this.time;
     const base = new THREE.Matrix4();
     const part = new THREE.Matrix4();
     const rot = new THREE.Matrix4();
+    const flip = new THREE.Matrix4();
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     const e = new THREE.Euler();
+    const hide = (i: number) => {
+      P.torso!.setMatrixAt(i, zero);
+      P.head!.setMatrixAt(i, zero);
+      P.hair!.setMatrixAt(i, zero);
+      for (const s of [0, 1]) {
+        P.leg!.setMatrixAt(i * 2 + s, zero);
+        P.arm!.setMatrixAt(i * 2 + s, zero);
+      }
+    };
+    let touched = false;
     this.people.forEach((p, i) => {
+      const grp = this.groups[p.g];
+      const show = grp.shown && (!p.night || this.night);
+      if (!show) {
+        if (force) hide(i);
+        return;
+      }
+      touched = true;
       const ph = p.phase;
       let bob = 0;
       let headYaw = Math.sin(t * 0.35 + ph) * 0.35;
       let headPitch = 0;
       let armX = [0.08 * Math.sin(t * 1.3 + ph), 0.08 * Math.sin(t * 1.3 + ph + 1)];
       let armZ = [0.06, 0.06];
+      const legX = [0, 0];
       let yaw = p.yaw;
+      let upside = false;
       switch (p.kind) {
         case 0: // looking up at the screens
           headPitch = -0.38 + Math.sin(t * 0.2 + ph) * 0.08;
@@ -784,8 +1064,97 @@ export class CityLife {
           headYaw = Math.sin(t * 0.5 + ph) * 0.8;
           yaw += Math.sin(t * 0.13 + ph) * 0.1;
           break;
+        case 7: {
+          // queueing: shifting weight, checking the phone now and then
+          const phone = Math.sin(t * 0.3 + ph) > 0.4;
+          if (phone) {
+            armX = [-1.2, 0.05];
+            headPitch = 0.35;
+          }
+          yaw += Math.sin(t * 0.21 + ph) * 0.15;
+          break;
+        }
+        case 8: // bouncer: arms folded, scanning the street
+          armX = [-1.25, -1.25];
+          armZ = [-0.75, -0.75];
+          headYaw = Math.sin(t * 0.25 + ph) * 0.7;
+          break;
+        case 9: {
+          // breakdancer: toprock, then a spin, then a handstand freeze
+          const c = (t + ph) % 7;
+          if (c < 3.5) {
+            const st = t * 6 + ph;
+            bob = Math.abs(Math.sin(st)) * 0.12;
+            legX[0] = Math.max(0, Math.sin(st)) * -0.9;
+            legX[1] = Math.max(0, -Math.sin(st)) * -0.9;
+            armX = [-0.6 + Math.sin(st) * 0.6, -0.6 - Math.sin(st) * 0.6];
+            armZ = [0.5, 0.5];
+            yaw += Math.sin(t * 1.3 + ph) * 0.5;
+          } else if (c < 5.2) {
+            yaw += c * 11;
+            bob = -0.3;
+            legX[0] = -1.3;
+            legX[1] = -0.4;
+            armZ = [1.4, 1.4];
+          } else {
+            upside = true;
+            armZ = [Math.PI, Math.PI];
+            legX[0] = 0.5 * Math.sin(t * 2 + ph);
+            legX[1] = -0.6;
+          }
+          break;
+        }
+        case 10: // busker: strumming, nodding along
+          armX = [-0.75, -1.0 + Math.sin(t * 9 + ph) * 0.18];
+          armZ = [-0.35, 0.4];
+          headPitch = 0.12 + Math.sin(t * 4 + ph) * 0.1;
+          headYaw = Math.sin(t * 0.4 + ph) * 0.25;
+          break;
+        case 11: {
+          // living statue: frozen in a pose; now and then a slow change of pose
+          const k = Math.floor((t + ph) / 9) % 3;
+          headYaw = [0.4, -0.3, 0][k];
+          headPitch = [-0.2, 0, -0.35][k];
+          armX = [[-1.5, 0], [-0.4, -1.6], [0, 0]][k];
+          armZ = [[0.2, 0.06], [0.06, 0.06], [2.6, 2.6]][k];
+          break;
+        }
+        case 12: {
+          // juggler: hands taking turns
+          const ju = t * 7 + ph;
+          armX = [-1.15 + Math.sin(ju) * 0.35, -1.15 - Math.sin(ju) * 0.35];
+          armZ = [-0.15, -0.15];
+          headPitch = -0.35;
+          headYaw = 0;
+          break;
+        }
+        case 13: {
+          // watching a show: clapping now and then
+          const clap = Math.sin(t * 0.45 + ph) > 0.5;
+          if (clap) {
+            const c = Math.abs(Math.sin(t * 9 + ph));
+            armX = [-1.2, -1.2];
+            armZ = [-0.35 - c * 0.25, -0.35 - c * 0.25];
+          }
+          headPitch = 0.05;
+          headYaw = Math.sin(t * 0.3 + ph) * 0.15;
+          break;
+        }
+        case 14: {
+          // bucket drummer: sticks flying
+          const dr = t * 11 + ph;
+          armX = [-0.9 + Math.sin(dr) * 0.45, -0.9 + Math.sin(dr + 2.2) * 0.45];
+          armZ = [0.25, 0.25];
+          headPitch = 0.3 + Math.sin(t * 5.5 + ph) * 0.08;
+          bob = Math.abs(Math.sin(t * 5.5 + ph)) * 0.04;
+          break;
+        }
       }
       base.makeRotationY(yaw).setPosition(p.x, p.y + bob, p.z);
+      if (upside) {
+        // On the hands: flipped over, hands on the ground (shoulders 1.4 + arms 0.66 above the feet).
+        base.multiply(flip.makeTranslation(0, 2.06, 0)).multiply(flip.makeRotationX(Math.PI));
+      }
       P.torso!.setMatrixAt(i, part.makeTranslation(0, 0.72, 0).premultiply(base));
       rot.makeRotationFromEuler(e.set(headPitch, headYaw, 0, 'YXZ'));
       part.makeTranslation(0, 1.44, 0).multiply(rot).premultiply(base);
@@ -793,12 +1162,33 @@ export class CityLife {
       P.hair!.setMatrixAt(i, part);
       for (const s of [0, 1]) {
         const sign = s ? -1 : 1;
-        P.leg!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.155, 0.72, 0).premultiply(base));
+        P.leg!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.155, 0.72, 0).multiply(rot.makeRotationX(legX[s])).premultiply(base));
         rot.makeRotationFromEuler(e.set(armX[s], 0, armZ[s] * sign, 'ZXY'));
         P.arm!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.45, 1.4, 0).multiply(rot).premultiply(base));
       }
     });
-    for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) P[k]!.instanceMatrix.needsUpdate = true;
+    if (touched || force) for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) P[k]!.instanceMatrix.needsUpdate = true;
+    // The jugglers' balls: a cascade from hand to hand.
+    if (this.balls) {
+      this.jugglers.forEach((pi, j) => {
+        const p = this.people[pi];
+        const show = this.groups[p.g].shown;
+        for (let k = 0; k < 3; k++) {
+          if (!show) {
+            if (force) this.balls!.setMatrixAt(j * 3 + k, zero);
+            continue;
+          }
+          const u = ((t * 1.15 + p.phase + k / 3) % 1) * 2; // 0..2: one throw each way
+          const side = u < 1 ? 1 : -1;
+          const f = u % 1;
+          const lx = side * (0.32 - 0.64 * f);
+          const ly = 1.35 + 4 * f * (1 - f) * 0.9;
+          part.makeTranslation(lx, ly, 0.45).premultiply(base.makeRotationY(p.yaw).setPosition(p.x, p.y, p.z));
+          this.balls!.setMatrixAt(j * 3 + k, part);
+        }
+      });
+      this.balls.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ---------------------------------------------------------------- roadside billboards
@@ -1201,6 +1591,8 @@ export class CityLife {
 
   setNight(on: boolean): void {
     this.uNight.value = on ? 1 : 0;
+    if (on !== this.night) this.nightChanged = true;
+    this.night = on;
     this.beamGroup.visible = on && this.beams.length > 0;
   }
 
@@ -1208,14 +1600,21 @@ export class CityLife {
     dt = Math.min(dt, 0.1);
     this.time += dt;
     this.uTime.value = this.time;
-    // The crowd only moves (and is only drawn) near the camera.
-    if (this.plaza && this.parts.head) {
-      const near = camera.distanceTo(this.plaza) < 700;
-      if (near !== this.crowdShown) {
-        this.crowdShown = near;
-        for (const k of Object.values(this.parts)) k!.visible = near;
+    // The crowd only moves (and is only drawn) near the camera, group by group.
+    if (this.parts.head) {
+      let changed = false;
+      let any = false;
+      for (const g of this.groups) {
+        const near = camera.distanceTo(g.c) < (g === this.groups[0] ? 700 : 450);
+        if (near !== g.shown) {
+          g.shown = near;
+          changed = true;
+        }
+        any ||= near;
       }
-      if (near) this.poseCrowd();
+      if (changed || this.nightChanged) this.poseCrowd(true);
+      else if (any) this.poseCrowd();
+      this.nightChanged = false;
     }
     if (this.beamGroup.visible) {
       for (const b of this.beams) {
@@ -1248,7 +1647,13 @@ export class CityLife {
     this.screenMeshes = [];
     this.staticGroup = null;
     this.people = [];
+    this.groups = [];
+    this.jugglers = [];
+    this.balls = null;
     this.parts = {};
+    this.squares = [];
+    this.club = null;
+    this.acts = [];
     this.blimp = null;
     this.birds = null;
     this.balloons = [];

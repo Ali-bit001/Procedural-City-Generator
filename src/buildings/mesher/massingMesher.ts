@@ -6,6 +6,7 @@
  * night. Roofs are simple prisms, the lot is one ground quad plus its paving / water / courts as flat
  * quads. Typically 30-150 triangles per building (vs ~500-3,600 for LOD 1).
  */
+import { groundPoly } from './lotMesher';
 import * as THREE from 'three';
 import { MeshBuilder, TEMPLATES, col } from './MeshBuilder';
 import { getTreeStyle, toyGreen } from '../../render/treeStyle';
@@ -26,7 +27,8 @@ function h01(a: number, b: number): number {
 export function buildMassingGeometry(model: HouseModel): MeshBuilder {
   const b = new MeshBuilder();
   const { width: W, depth: D } = model.lot;
-  b.box('solid', 0, -0.1, 0, W, 0.02, D, col(model.paved ? model.pavingColor : model.lawnColor));
+  if (model.lot.poly) groundPoly(b, model.lot.poly, col(model.paved ? model.pavingColor : model.lawnColor));
+  else b.box('solid', 0, -0.1, 0, W, 0.02, D, col(model.paved ? model.pavingColor : model.lawnColor));
   const paving = col(model.pavingColor);
   for (const p of model.parkingLots ?? []) b.box('solid', p.rect.x0, 0.02, p.rect.z0, p.rect.x1, 0.05, p.rect.z1, col(p.color));
   for (const d of model.driveways) b.box('solid', d.x0, 0.02, d.z0, d.x1, 0.05, d.z1, paving);

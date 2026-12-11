@@ -1,3 +1,4 @@
+import * as DM from '../core/dmath';
 /**
  * Building data model. Generators produce these plain objects (no Three.js);
  * the mesher turns them into geometry. Coordinates are lot-local, in metres:
@@ -493,7 +494,8 @@ export interface Blocker {
 export interface HouseModel {
   seed: number;
   style: string;
-  lot: { width: number; depth: number };
+  /** The lot's size; `poly`: its outline when it isn't the whole width x depth rectangle (angled corners). */
+  lot: { width: number; depth: number; poly?: [number, number][] };
   lawnColor: string;
   trimColor: string;
   foundationColor: string;
@@ -561,7 +563,7 @@ export function roofRise(m: Mass): number {
 }
 
 /** Rotation (around +y) that makes a prop's local -z face along the outward normal (nx, nz). */
-export const rotFromNormal = (nx: number, nz: number): number => Math.atan2(-nx, -nz);
+export const rotFromNormal = (nx: number, nz: number): number => DM.atan2(-nx, -nz);
 
 /** Stairs: ~18 cm risers, 28 cm treads. Horizontal run of the stair needed to climb `h` metres. */
 export const STEP_RISE = 0.18;

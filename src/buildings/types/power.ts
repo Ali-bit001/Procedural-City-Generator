@@ -12,6 +12,7 @@
 import { RNG } from '../../core/rng';
 import { DEFAULT_DETAILS, massTop, type DetailOptions, type HouseModel, type Mass, type Rect, type WallSide } from '../spec';
 import { Site, jitter } from './civic/site';
+import * as DM from '../../core/dmath';
 
 export type PowerStyle = 'nuclear' | 'coal' | 'gas' | 'solar' | 'wind';
 export const POWER_STYLES: PowerStyle[] = ['nuclear', 'coal', 'gas', 'solar', 'wind'];
@@ -36,7 +37,7 @@ export interface PowerSpec {
   details?: DetailOptions;
 }
 
-const facing = (fx: number, fz: number) => Math.atan2(-fx, -fz);
+const facing = (fx: number, fz: number) => DM.atan2(-fx, -fz);
 
 /** Ribbed metal cladding (with a glazed strip) over every wall of a shed, one quad per floor. */
 function clad(s: Site, m: Mass, strip = true): void {
@@ -233,7 +234,7 @@ function wind(s: Site): void {
   }
   for (const [x, z] of spots) {
     s.props.push({ kind: 'turbineTower', x, y: 0.05, z, rot: yaw, color: '#eeeeea', h });
-    s.animated.push({ kind: 'rotor', x: x - Math.sin(yaw) * 1.7, y: h + 0.55, z: z - Math.cos(yaw) * 1.7, radius: r, rot: yaw, speed: rng.range(0.8, 1.3) });
+    s.animated.push({ kind: 'rotor', x: x - DM.sin(yaw) * 1.7, y: h + 0.55, z: z - DM.cos(yaw) * 1.7, radius: r, rot: yaw, speed: rng.range(0.8, 1.3) });
     s.parkingLots.push({ rect: { x0: x - 5, x1: x + 5, z0: z - 5, z1: z + 5 }, rows: [], stallWidth: 3, color: '#b5ab92' });
     s.paths.push({ x0: x - 1.6, x1: x + 1.6, z0: 20, z1: z });
   }

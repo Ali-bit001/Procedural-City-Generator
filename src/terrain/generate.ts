@@ -7,6 +7,7 @@
  * Coordinates: x, z in metres in [-size/2, size/2]; y is height above sea level (sea level = 0).
  */
 import { Noise2D, smoothstep } from './noise';
+import * as DM from '../core/dmath';
 
 export interface TerrainParams {
   seed: number;
@@ -185,7 +186,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     return (rs >>> 0) / 4294967296;
   };
   const theta = rand() * Math.PI * 2;
-  const sea: [number, number] = [Math.cos(theta), Math.sin(theta)];
+  const sea: [number, number] = [DM.cos(theta), DM.sin(theta)];
   const along: [number, number] = [-sea[1], sea[0]];
   const shift = (params.landShare - 0.5) * 1.4;
   const X = (i: number) => -half + i * cell;
@@ -223,7 +224,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       for (let q = 0; q < m; q++) {
         const a = (q / m) * Math.PI * 2;
         n++;
-        if (coast(x + Math.cos(a) * r * f, z + Math.sin(a) * r * f) > 0.03) ok++;
+        if (coast(x + DM.cos(a) * r * f, z + DM.sin(a) * r * f) > 0.03) ok++;
       }
     }
     return ok / n;
@@ -238,15 +239,15 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     for (let q = 0; q < 56; q++) {
       const a = (q / 56) * Math.PI * 2;
       const rr = r * siteWarp(off, a);
-      s.outline.push([x + Math.cos(a) * rr, z + Math.sin(a) * rr]);
+      s.outline.push([x + DM.cos(a) * rr, z + DM.sin(a) * rr]);
     }
     (s as Site & { off: number }).off = off;
     sites.push(s);
     return s;
   };
-  const siteWarp = (off: number, a: number) => 1 + 0.15 * noise.fbm(Math.cos(a) * 1.1 + off, Math.sin(a) * 1.1 - off, 3);
+  const siteWarp = (off: number, a: number) => 1 + 0.15 * noise.fbm(DM.cos(a) * 1.1 + off, DM.sin(a) * 1.1 - off, 3);
   const siteDn = (s: Site, x: number, z: number) => {
-    const a = Math.atan2(z - s.z, x - s.x);
+    const a = DM.atan2(z - s.z, x - s.x);
     return Math.hypot(x - s.x, z - s.z) / (s.r * siteWarp((s as Site & { off: number }).off, a));
   };
 
@@ -319,8 +320,8 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       const t = towns[(attempt + fi) % towns.length];
       const a = rand() * Math.PI * 2;
       const d = t.r + Rf + 80 + rand() * 160;
-      x = t.x + Math.cos(a) * d;
-      z = t.z + Math.sin(a) * d;
+      x = t.x + DM.cos(a) * d;
+      z = t.z + DM.sin(a) * d;
     } else {
       x = (rand() * 2 - 1) * (half - Rf);
       z = (rand() * 2 - 1) * (half - Rf);
@@ -343,12 +344,12 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     const q1 = 467;
     for (let attempt = 0; attempt < 4000; attempt++) {
       const ang = Math.floor(rand() * 24) * (Math.PI / 24);
-      const a: [number, number] = [Math.cos(ang), Math.sin(ang)];
+      const a: [number, number] = [DM.cos(ang), DM.sin(ang)];
       const qd: [number, number] = [-a[1], a[0]];
       const dirC = rand() * Math.PI * 2;
       const dc = city.r + 450 + rand() * 1100 * K;
-      const cx = city.x + Math.cos(dirC) * dc;
-      const cz = city.z + Math.sin(dirC) * dc;
+      const cx = city.x + DM.cos(dirC) * dc;
+      const cz = city.z + DM.sin(dirC) * dc;
       let ok = true;
       for (let si = -half; si <= half && ok; si += 60) {
         for (let qi = q0; qi <= q1 && ok; qi += 55) {
@@ -368,10 +369,10 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
       const outline: [number, number][] = [];
       for (let q = 0; q < 56; q++) {
         const th = (q / 56) * Math.PI * 2;
-        const ds = Math.cos(th) * a[0] + Math.sin(th) * a[1];
-        const dq = Math.cos(th) * qd[0] + Math.sin(th) * qd[1];
+        const ds = DM.cos(th) * a[0] + DM.sin(th) * a[1];
+        const dq = DM.cos(th) * qd[0] + DM.sin(th) * qd[1];
         const t = Math.min(hs / Math.max(1e-6, Math.abs(ds)), hq / Math.max(1e-6, Math.abs(dq)));
-        outline.push([ox + Math.cos(th) * t, oz + Math.sin(th) * t]);
+        outline.push([ox + DM.cos(th) * t, oz + DM.sin(th) * t]);
       }
       const site: Site = { kind: 'airport', name: `${name()} International Airport`, x: ox, z: oz, r: Math.hypot(hs, hq), outline, runway: { a, len, q0, q1 } };
       (site as Site & { off: number }).off = 0;
@@ -494,8 +495,8 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
   for (const isl of islands) {
     const off = rand() * 50;
     forDisc(res, size, cell, isl.x, isl.z, isl.r * 1.6, (k, x, z) => {
-      const a = Math.atan2(z - isl.z, x - isl.x);
-      const dn = (Math.hypot(x - isl.x, z - isl.z) / isl.r) * (1 + 0.2 * noise.fbm(Math.cos(a) * 1.4 + off, Math.sin(a) * 1.4 - off, 3));
+      const a = DM.atan2(z - isl.z, x - isl.x);
+      const dn = (Math.hypot(x - isl.x, z - isl.z) / isl.r) * (1 + 0.2 * noise.fbm(DM.cos(a) * 1.4 + off, DM.sin(a) * 1.4 - off, 3));
       if (dn > 1.45) return;
       let hi: number;
       if (isl.district) {
@@ -541,7 +542,7 @@ export function generateTerrain(params: TerrainParams): TerrainMap {
     let rim = Infinity;
     let peak = -Infinity;
     for (let a = 0; a < 24; a++) {
-      const hh = hAt(x + Math.cos((a / 24) * Math.PI * 2) * r * 1.25, z + Math.sin((a / 24) * Math.PI * 2) * r * 1.25);
+      const hh = hAt(x + DM.cos((a / 24) * Math.PI * 2) * r * 1.25, z + DM.sin((a / 24) * Math.PI * 2) * r * 1.25);
       rim = Math.min(rim, hh);
       peak = Math.max(peak, hh);
     }
@@ -834,15 +835,15 @@ function gradeRoad(pts: LinkPoint[], width: number, H: Float32Array, road: Float
 }
 
 function carveLake(l: Lake, H: Float32Array, res: number, size: number, cell: number, n2: Noise2D): void {
-  const warpAt = (a: number) => 1 + 0.22 * n2.fbm(Math.cos(a) * 1.3 + l.x * 0.01, Math.sin(a) * 1.3 + l.z * 0.01, 3);
+  const warpAt = (a: number) => 1 + 0.22 * n2.fbm(DM.cos(a) * 1.3 + l.x * 0.01, DM.sin(a) * 1.3 + l.z * 0.01, 3);
   for (let q = 0; q < 48; q++) {
     const a = (q / 48) * Math.PI * 2 - Math.PI;
     // a cell and a half past the bowl edge, so bilinear sampling never reaches into the bowl
-    l.outline.push([l.x + Math.cos(a) * (l.r / warpAt(a) + cell * 1.6), l.z + Math.sin(a) * (l.r / warpAt(a) + cell * 1.6)]);
+    l.outline.push([l.x + DM.cos(a) * (l.r / warpAt(a) + cell * 1.6), l.z + DM.sin(a) * (l.r / warpAt(a) + cell * 1.6)]);
   }
   const depth = 5 + l.r * 0.05;
   forDisc(res, size, cell, l.x, l.z, l.r * 2.4, (k, x, z) => {
-    const dn = (Math.hypot(x - l.x, z - l.z) / l.r) * warpAt(Math.atan2(z - l.z, x - l.x));
+    const dn = (Math.hypot(x - l.x, z - l.z) / l.r) * warpAt(DM.atan2(z - l.z, x - l.x));
     if (dn < 1) {
       H[k] = Math.min(H[k], l.level - depth * Math.pow(1 - dn * dn, 0.8) - 0.3);
       return;

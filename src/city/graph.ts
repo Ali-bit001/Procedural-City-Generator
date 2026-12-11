@@ -1,3 +1,4 @@
+import * as DM from '../core/dmath';
 /**
  * Planar road graph: merge any set of road polylines into one network (crossings split, nearby ends
  * snapped together, short stubs dropped), then trace its faces - the city blocks.
@@ -209,7 +210,7 @@ export class RoadGraph {
       for (const [u, v] of [[e.a, e.b], [e.b, e.a]]) {
         let l = out.get(u);
         if (!l) out.set(u, (l = []));
-        l.push({ to: v, edge: i, ang: Math.atan2(N[v][1] - N[u][1], N[v][0] - N[u][0]) });
+        l.push({ to: v, edge: i, ang: DM.atan2(N[v][1] - N[u][1], N[v][0] - N[u][0]) });
       }
     });
     for (const l of out.values()) l.sort((a, b) => a.ang - b.ang);
@@ -237,7 +238,7 @@ export class RoadGraph {
           // after the reverse direction): that traces faces on the left.
           const v = cur.to;
           const lv = out.get(v)!;
-          const back = Math.atan2(N[u][1] - N[v][1], N[u][0] - N[v][0]);
+          const back = DM.atan2(N[u][1] - N[v][1], N[u][0] - N[v][0]);
           let idx = lv.findIndex((x) => x.to === u && Math.abs(x.ang - back) < 1e-9);
           if (idx < 0) idx = lv.findIndex((x) => x.to === u);
           const next = lv[(idx - 1 + lv.length) % lv.length];
@@ -323,8 +324,8 @@ export function simplify(p: P2[], deg = 9, minEdge = 3): { pts: P2[]; keep: numb
       const a = p[idx[(k - 1 + n) % n]];
       const b = p[idx[k]];
       const c = p[idx[(k + 1) % n]];
-      const a1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
-      const a2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+      const a1 = DM.atan2(b[1] - a[1], b[0] - a[0]);
+      const a2 = DM.atan2(c[1] - b[1], c[0] - b[0]);
       let turn = Math.abs(a2 - a1);
       if (turn > Math.PI) turn = Math.PI * 2 - turn;
       const short = Math.hypot(c[0] - b[0], c[1] - b[1]) < minEdge && Math.hypot(b[0] - a[0], b[1] - a[1]) < minEdge;

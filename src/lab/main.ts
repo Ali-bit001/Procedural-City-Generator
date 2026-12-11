@@ -161,6 +161,8 @@ const params = {
   treeStyle: 'classic' as TreeStyle,
   type: (TYPES.find((t) => t === url.get('type')) ?? 'mixed street') as BuildingType,
   count: Number(url.get('lots')) || 16,
+  /** Stress test (B8): an N x N grid of random buildings (?stress=30 gives 900); 0 = the usual street. */
+  stress: Math.max(0, Math.min(40, Number(url.get('stress')) || 0)),
   houseStyle: 'mixed' as 'mixed' | HouseStyle,
   rowStyle: 'mixed' as 'mixed' | RowStyle,
   midriseStyle: 'mixed' as 'mixed' | MidriseStyle,
@@ -205,6 +207,7 @@ gui.add(params, 'treeStyle', { 'Classic (low-poly)': 'classic', 'Toy (blocky)': 
 });
 gui.add(params, 'type', TYPES).name('building type').onChange(regenerate);
 gui.add(params, 'count', 4, 60, 2).name('lots').onFinishChange(regenerate);
+gui.add(params, 'stress', 0, 40, 5).name('🧪 stress grid N×N').onFinishChange(regenerate);
 gui.add(params, 'houseStyle', ['mixed', 'traditional', 'ranch', 'modern']).name('house style').onChange(regenerate);
 gui.add(params, 'rowStyle', ['mixed', 'brownstone', 'terrace', 'modernTown']).name('row style').onChange(regenerate);
 gui.add(params, 'midriseStyle', ['mixed', 'southAsian', 'mainStreet', 'modern']).name('mid-rise style').onChange(regenerate);
@@ -392,10 +395,11 @@ function regenerate(): void {
     streetGroup.traverse((o) => o instanceof THREE.Mesh && o.geometry !== groundGeom && o.geometry.dispose());
     streetGroup.removeFromParent();
   }
-  history.replaceState(null, '', `?seed=${params.seed}`);
+  history.replaceState(null, '', `?seed=${params.seed}${params.stress ? `&stress=${params.stress}` : ''}`);
 
   const rng = new RNG(params.seed);
-  const n = params.count;
+  const G = params.stress;
+  const n = G ? G * G : params.count;
   const plans = Array.from({ length: n }, () => planLot(rng));
   const north = plans.slice(0, Math.ceil(n / 2));
   const south = plans.slice(Math.ceil(n / 2));
@@ -405,7 +409,25 @@ function regenerate(): void {
 
   lots = [];
   let index = 0;
-  for (const [row, sideSign] of [[north, 1], [south, -1]] as const) {
+  if (G) {
+    // Stress grid: G rows of G lots, a 24 m street in front of each row, centred on the origin.
+    const rows = Array.from({ length: G }, (_, r) => plans.slice(r * G, (r + 1) * G));
+    const total = rows.reduce((s, row) => s + Math.max(...row.map((p) => p.d)) + 24, 0);
+    let z = -total / 2;
+    for (const row of rows) {
+      let x = -rowLen(row) / 2;
+      for (const plan of row) {
+        const model = generateLot(plan, hashSeed(params.seed, index), details);
+        lots.push({ index, model, matrix: new THREE.Matrix4().makeTranslation(x, LOT_LIFT, z + 24) });
+        x += plan.w;
+        index++;
+      }
+      z += Math.max(...row.map((p) => p.d)) + 24;
+    }
+    streetLength = Math.max(...rows.map(rowLen)) + 30;
+    stressSize = Math.max(streetLength, total) + 200;
+  }
+  for (const [row, sideSign] of G ? [] : ([[north, 1], [south, -1]] as const)) {
     let x = -rowLen(row) / 2;
     for (const plan of row) {
       const model = generateLot(plan, hashSeed(params.seed, index), details);
@@ -428,11 +450,11 @@ function regenerate(): void {
   helis.build(pads, skyline, params.seed);
   // Tall skylines need the haze pushed back or distant towers wash out.
   const fog = scene.fog as THREE.Fog;
-  fog.near = 260 + skyline * 1.5;
-  fog.far = 650 + skyline * 3;
+  fog.near = Math.max(260 + skyline * 1.5, G ? stressSize * 0.5 : 0);
+  fog.far = Math.max(650 + skyline * 3, G ? stressSize * 1.6 : 0);
 
-  // Labels above each lot.
-  for (const lot of lots) {
+  // Labels above each lot (not on the stress grid: 900 DOM labels would be the test).
+  for (const lot of G ? [] : lots) {
     const b = lot.bounds!;
     const el = document.createElement('div');
     el.className = 'house-label';
@@ -443,7 +465,10 @@ function regenerate(): void {
   }
   labels.visible = params.labels;
 
-  streetGroup = buildStreet(streetLength);
+  streetGroup = buildStreet(G ? 0 : streetLength);
+  // The ground plane has to cover the whole stress grid.
+  const gs = G ? Math.max(1, stressSize / 1600) : 1;
+  streetGroup.children.forEach((c) => c instanceof THREE.Mesh && c.geometry === groundGeom && c.scale.set(gs, 1, gs));
   scene.add(streetGroup);
   updateSun();
   const s = chunks.stats();
@@ -451,6 +476,13 @@ function regenerate(): void {
   statsEl.innerHTML = buildInfo;
 }
 let buildInfo = '';
+let stressSize = 0;
+/**
+ * ?bench=S: orbit the camera round the scene for S seconds, drawing every frame, then report the average
+ * frame rate, the slowest frames, draw calls and triangles (stats panel, console, body[data-bench]).
+ */
+const benchSecs = Number(url.get('bench')) || 0;
+const bench = { t: -1, frames: [] as number[], calls: 0, tris: 0 };
 
 const groundGeom = new THREE.PlaneGeometry(1600, 1600).rotateX(-Math.PI / 2);
 function buildStreet(length: number): THREE.Group {
@@ -640,6 +672,30 @@ renderer.setAnimationLoop(() => {
     moving = true;
   }
   if (applyKeys(dt)) moving = true;
+  if (benchSecs && lots.length && bench.t < benchSecs) {
+    if (bench.t < 0) bench.t = 0;
+    else {
+      bench.t += dt;
+      // The first second is warm-up (shaders compiling, chunks streaming): not counted.
+      if (bench.t > 1) bench.frames.push(dt * 1000);
+    }
+    const R = Math.max(250, (stressSize || streetLength) * 0.45);
+    const a = bench.t * 0.3;
+    camera.position.set(Math.cos(a) * R, R * 0.45, Math.sin(a) * R);
+    controls.target.set(0, 0, 0);
+    moving = true;
+    if (bench.t >= benchSecs) {
+      const f = bench.frames.slice().sort((x, y) => x - y);
+      const avg = f.reduce((s2, v) => s2 + v, 0) / Math.max(1, f.length);
+      const res = {
+        lots: lots.length, frames: f.length, avgFps: f.length ? Math.round(1000 / avg) : 0, avgMs: +avg.toFixed(1),
+        p95Ms: +(f[Math.floor(f.length * 0.95)] ?? 0).toFixed(1), worstMs: +(f[f.length - 1] ?? 0).toFixed(1), calls: bench.calls, trisK: Math.round(bench.tris / 1000),
+      };
+      document.body.dataset.bench = JSON.stringify(res);
+      console.log('bench', res);
+      buildInfo += `<br><b>bench</b> ${res.avgFps} fps avg · p95 ${res.p95Ms} ms · worst ${res.worstMs} ms · ${res.calls} calls · ${res.trisK}k tris`;
+    }
+  }
   // Animated parts: advance time; when only they change, redraw at most 30 times a second.
   if (params.animate && anim.count + helis.count > 0) {
     anim.update(dt);
@@ -669,6 +725,8 @@ renderer.setAnimationLoop(() => {
     labelRenderer.render(scene, camera);
     lastCalls = renderer.info.render.calls;
     lastTris = renderer.info.render.triangles;
+    bench.calls = Math.max(bench.calls, lastCalls);
+    bench.tris = Math.max(bench.tris, lastTris);
     frames++;
   }
   fpsTime += dt;

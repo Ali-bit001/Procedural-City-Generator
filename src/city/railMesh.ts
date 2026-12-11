@@ -382,3 +382,24 @@ function distSeg(px: number, pz: number, ax: number, az: number, bx: number, bz:
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz || 1)));
   return Math.hypot(px - ax - dx * t, pz - az - dz * t);
 }
+
+/**
+ * Where people walk into a station: the town station building's forecourt face, or both glazed sides of
+ * the central station's concourse under the deck. Ground-level points with the outward direction.
+ */
+export function stationDoors(rw: Railway, st: Station, map: TerrainMap): { x: number; y: number; z: number; out: [number, number] }[] {
+  const c = frameAt(rw, st.s);
+  const doors: { x: number; y: number; z: number; out: [number, number] }[] = [];
+  const at = (o: number, along: number, out: [number, number]) => {
+    const x = c.x + st.n[0] * o + c.t[0] * along;
+    const z = c.z + st.n[1] * o + c.t[1] * along;
+    doors.push({ x, y: heightAt(map, x, z), z, out });
+  };
+  if (st.kind === 'town') {
+    for (const along of [-6, 6]) at(c.gap + 4.5 + 11, along, [st.n[0], st.n[1]]);
+  } else {
+    const w = c.gap + DECK_OUT - 1.2;
+    for (const side of [-1, 1]) for (const along of [-10, 10]) at(side * w, along, [st.n[0] * side, st.n[1] * side]);
+  }
+  return doors;
+}

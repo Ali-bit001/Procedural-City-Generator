@@ -19,6 +19,7 @@ import { BRIDGE, heightAt, inPolygon, type Link, type LinkPoint, type Site, type
 import { smoothstep } from '../terrain/noise';
 import type { P2 } from './graph';
 import type { CityLabel, Road, RoadNode } from './layout';
+import * as DM from '../core/dmath';
 
 export interface RailPt {
   x: number;
@@ -178,7 +179,7 @@ export function routeRailway(
   let dOut = norm([last[0] - city.x - map.seaDir[0] * 800, last[1] - city.z - map.seaDir[1] * 800]);
   let exit: P2 | null = null;
   for (const turn of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4]) {
-    const d: P2 = [dOut[0] * Math.cos(turn) - dOut[1] * Math.sin(turn), dOut[0] * Math.sin(turn) + dOut[1] * Math.cos(turn)];
+    const d: P2 = [dOut[0] * DM.cos(turn) - dOut[1] * DM.sin(turn), dOut[0] * DM.sin(turn) + dOut[1] * DM.cos(turn)];
     const tx = d[0] > 0 ? (half - 40 - last[0]) / d[0] : d[0] < 0 ? (-half + 40 - last[0]) / d[0] : Infinity;
     const tz = d[1] > 0 ? (half - 40 - last[1]) / d[1] : d[1] < 0 ? (-half + 40 - last[1]) / d[1] : Infinity;
     const tt = Math.min(tx, tz);

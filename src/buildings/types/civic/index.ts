@@ -9,18 +9,18 @@ import { clinic, hospital } from './health';
 import { highSchool, primarySchool, university } from './education';
 import { busStand, fireStation, parkingGarage, policeStation, trainStation } from './public';
 import { stadium, type StadiumDesign } from './stadium';
-import { collectionPoint, utility, wasteYard } from './parks';
+import { collectionPoint, graveyard, utility, wasteYard } from './parks';
 import { park, zoo } from './landscape';
 
 export type CivicForm =
   | 'hospital' | 'clinic'
   | 'primarySchool' | 'highSchool' | 'university'
   | 'stadium' | 'trainStation' | 'busStand' | 'parkingGarage' | 'fireStation' | 'policeStation'
-  | 'park' | 'zoo' | 'wasteYard' | 'collectionPoint' | 'utility';
+  | 'park' | 'zoo' | 'wasteYard' | 'collectionPoint' | 'utility' | 'graveyard';
 
 export const CIVIC_FORMS: CivicForm[] = [
   'hospital', 'clinic', 'primarySchool', 'highSchool', 'university', 'stadium', 'trainStation', 'busStand',
-  'parkingGarage', 'fireStation', 'policeStation', 'park', 'zoo', 'wasteYard', 'collectionPoint', 'utility',
+  'parkingGarage', 'fireStation', 'policeStation', 'park', 'zoo', 'wasteYard', 'collectionPoint', 'utility', 'graveyard',
 ];
 
 /** Lot size ranges per form: [wMin, wMax, dMin, dMax]. */
@@ -41,12 +41,13 @@ export const CIVIC_LOTS: Record<CivicForm, [number, number, number, number]> = {
   wasteYard: [90, 118, 80, 98],
   collectionPoint: [16, 24, 14, 20],
   utility: [42, 56, 40, 54],
+  graveyard: [40, 72, 34, 58],
 };
 
 /** Relative frequency when a civic form is picked at random (small neighbourhood things are common). */
 export const CIVIC_WEIGHTS: Record<CivicForm, number> = {
   hospital: 6, clinic: 12, primarySchool: 10, highSchool: 6, university: 3, stadium: 3, trainStation: 3, busStand: 6,
-  parkingGarage: 8, fireStation: 7, policeStation: 7, park: 12, zoo: 2, wasteYard: 3, collectionPoint: 9, utility: 5,
+  parkingGarage: 8, fireStation: 7, policeStation: 7, park: 12, zoo: 2, wasteYard: 3, collectionPoint: 9, utility: 5, graveyard: 4,
 };
 
 export function pickCivicForm(rng: RNG, among: CivicForm[] = CIVIC_FORMS): CivicForm {
@@ -72,7 +73,7 @@ export interface CivicSpec {
 
 const GENERATORS: Record<CivicForm, (s: Site) => void> = {
   hospital, clinic, primarySchool, highSchool, university, stadium, trainStation, busStand,
-  parkingGarage, fireStation, policeStation, park, zoo, wasteYard, collectionPoint, utility,
+  parkingGarage, fireStation, policeStation, park, zoo, wasteYard, collectionPoint, utility, graveyard,
 };
 
 export function generateCivic(spec: CivicSpec): HouseModel {

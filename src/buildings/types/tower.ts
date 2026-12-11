@@ -4,6 +4,7 @@
  *   Lot      -> Plaza (trees, benches, fountain, bollards) + [Podium] + Tower + service yard
  *   Tower    -> Design x Footprint
  *   Design   -> classic (straight | setbacks | taper | twist) | spiral | flame | stacked | rotating floors | Y-tower
+ *               | supertall (the city's landmark, ~500 m: a tapering core and four wings stepping back in a spiral)
  *   Footprint-> rect | chamfer | rounded | round | oval | triangle | hexagon | octagon | diamond
  *   Floor    -> one or more convex polygons (components). Runs of identical floors merge into one PolyMass.
  *   Crown    -> plant room + AC units | helipad | spire   [+ lit crown band]
@@ -29,8 +30,9 @@ import {
   type Tree,
   rotFromNormal,
 } from '../spec';
+import * as DM from '../../core/dmath';
 
-export type TowerDesign = 'classic' | 'spiral' | 'flame' | 'stacked' | 'rotating' | 'yTower';
+export type TowerDesign = 'classic' | 'spiral' | 'flame' | 'stacked' | 'rotating' | 'yTower' | 'supertall';
 
 export interface TowerSpec {
   seed: number;
@@ -53,7 +55,7 @@ const DEG = Math.PI / 180;
 function regular(n: number, hw: number, hd: number, offset: number): Pt[] {
   return Array.from({ length: n }, (_, k) => {
     const a = offset + (k / n) * Math.PI * 2;
-    return [Math.cos(a) * hw, Math.sin(a) * hd] as Pt;
+    return [DM.cos(a) * hw, DM.sin(a) * hd] as Pt;
   });
 }
 
@@ -76,7 +78,7 @@ function footprint(shape: Shape, w: number, d: number, rng: RNG): Pt[] {
       for (const [cx, cz, a0] of corners) {
         for (let k = 0; k <= 3; k++) {
           const a = a0 + (k / 3) * (Math.PI / 2);
-          pts.push([cx + Math.cos(a) * r, cz + Math.sin(a) * r]);
+          pts.push([cx + DM.cos(a) * r, cz + DM.sin(a) * r]);
         }
       }
       return pts;
@@ -96,11 +98,11 @@ function footprint(shape: Shape, w: number, d: number, rng: RNG): Pt[] {
       const pts: Pt[] = [];
       for (let k = 0; k < 3; k++) {
         const th = -Math.PI / 2 + (k * 2 * Math.PI) / 3;
-        const cx = Math.cos(th) * (R - 2 * r);
-        const cz = Math.sin(th) * (R - 2 * r);
+        const cx = DM.cos(th) * (R - 2 * r);
+        const cz = DM.sin(th) * (R - 2 * r);
         for (let j = 0; j <= 3; j++) {
           const a = th - Math.PI / 3 + (j / 3) * ((2 * Math.PI) / 3);
-          pts.push([cx + Math.cos(a) * r, cz + Math.sin(a) * r]);
+          pts.push([cx + DM.cos(a) * r, cz + DM.sin(a) * r]);
         }
       }
       return pts;
@@ -115,17 +117,17 @@ function wing(len: number, width: number, angle: number): Pt[] {
   const pts: Pt[] = [[0, -hw], [tip, -hw]];
   for (let j = 1; j < 4; j++) {
     const a = -Math.PI / 2 + (j / 4) * Math.PI;
-    pts.push([tip + Math.cos(a) * hw, Math.sin(a) * hw]);
+    pts.push([tip + DM.cos(a) * hw, DM.sin(a) * hw]);
   }
   pts.push([tip, hw], [0, hw]);
-  return pts.map(([x, z]) => [x * Math.cos(angle) - z * Math.sin(angle), x * Math.sin(angle) + z * Math.cos(angle)]);
+  return pts.map(([x, z]) => [x * DM.cos(angle) - z * DM.sin(angle), x * DM.sin(angle) + z * DM.cos(angle)]);
 }
 
 const xf = (pts: Pt[], sx: number, sz: number, rot: number, cx: number, cz: number): Pt[] =>
   pts.map(([x, z]) => {
     const X = x * sx;
     const Z = z * sz;
-    return [cx + X * Math.cos(rot) - Z * Math.sin(rot), cz + X * Math.sin(rot) + Z * Math.cos(rot)];
+    return [cx + X * DM.cos(rot) - Z * DM.sin(rot), cz + X * DM.sin(rot) + Z * DM.cos(rot)];
   });
 
 const samePoly = (a: Pt[], b: Pt[]) => a.length === b.length && a.every(([x, z], i) => Math.abs(x - b[i][0]) < 1e-6 && Math.abs(z - b[i][1]) < 1e-6);
@@ -190,10 +192,11 @@ export function generateTower(spec: TowerSpec): HouseModel {
   const W = spec.lotWidth;
   const D = spec.lotDepth;
 
+  const supertall = design === 'supertall';
   const floors =
-    design === 'yTower' ? rng.int(35, 60) : design === 'flame' || design === 'spiral' ? rng.int(28, 55) : rng.int(14, 45);
-  const fh = rng.range(3.7, 4.1);
-  const plaza = rng.range(8, 14);
+    supertall ? rng.int(112, 136) : design === 'yTower' ? rng.int(35, 60) : design === 'flame' || design === 'spiral' ? rng.int(28, 55) : rng.int(14, 45);
+  const fh = supertall ? 4.1 : rng.range(3.7, 4.1);
+  const plaza = supertall ? 5 : rng.range(8, 14);
   const frame = jitterHex(rng.pick(pal.frames), rng, 0.03);
   const roofColor = rng.pick(pal.roofs);
   const pavingColor = jitterHex(rng.pick(pal.paving), rng, 0.03);
@@ -213,13 +216,14 @@ export function generateTower(spec: TowerSpec): HouseModel {
     stacked: [['rect', 50], ['chamfer', 25], ['rounded', 25]],
     rotating: [['rounded', 40], ['oval', 30], ['round', 15], ['rect', 15]],
     yTower: [['hexagon', 1]],
+    supertall: [['octagon', 1]],
   };
   const shape = rng.weighted(shapePool[design]);
   const square = ['round', 'triangle', 'hexagon', 'octagon', 'diamond'].includes(shape) || design === 'spiral';
   // Flames bulge to 1.2x, rotating plates sweep a circle: leave room.
   const room = design === 'flame' ? 1.22 : design === 'rotating' ? 1.3 : design === 'stacked' ? 1.15 : 1;
-  let tw = Math.min(rng.range(22, 34), maxW / room);
-  let td = Math.min(rng.range(20, 30), maxD / room);
+  let tw = supertall ? Math.min(maxW, maxD + 4) : Math.min(rng.range(22, 34), maxW / room);
+  let td = supertall ? tw : Math.min(rng.range(20, 30), maxD / room);
   if (square) tw = td = Math.min(tw, td);
   if (design === 'rotating') td = Math.min(td, tw);
   const base = footprint(shape, tw, td, rng);
@@ -299,7 +303,7 @@ export function generateTower(spec: TowerSpec): HouseModel {
       const tw0 = rng.range(10, 35) * DEG;
       floorAt = (f) => {
         const q = t(Math.floor(f / 2) * 2);
-        const s = Math.max(0.22, (1 + bulge * Math.sin(Math.PI * Math.min(1, q * 1.4))) * (1 - 0.72 * Math.pow(q, 2.2)));
+        const s = Math.max(0.22, (1 + bulge * DM.sin(Math.PI * Math.min(1, q * 1.4))) * (1 - 0.72 * Math.pow(q, 2.2)));
         return [xf(base, s, s, tw0 * q, cx, cz)];
       };
       spireForced = true;
@@ -334,7 +338,7 @@ export function generateTower(spec: TowerSpec): HouseModel {
       const core = regular(12, Math.min(tw, td) * 0.22, Math.min(tw, td) * 0.22, 0);
       floorAt = (f) => [
         xf(core, 1, 1, 0, cx, cz),
-        f === 0 ? null : xf(base, 1, 1, amp * Math.sin(phase + t(f) * waves * Math.PI * 2) + drift * t(f), cx, cz),
+        f === 0 ? null : xf(base, 1, 1, amp * DM.sin(phase + t(f) * waves * Math.PI * 2) + drift * t(f), cx, cz),
       ];
       plateGap = true;
       break;
@@ -356,6 +360,31 @@ export function generateTower(spec: TowerSpec): HouseModel {
           const level = Math.floor((q / wingsEnd) * steps + i / 3);
           const len = L0 * (1 - level / (steps + 0.5));
           out.push(len > rc * 1.15 && q < wingsEnd ? xf(wing(len, ww, rot0 + (i * 2 * Math.PI) / 3), 1, 1, 0, cx, cz) : null);
+        }
+        return out;
+      };
+      spireForced = true;
+      break;
+    }
+    case 'supertall': {
+      // Four wings round an octagonal core, pointing at the lot's corners. Each wing steps back in turn
+      // (a spiral of setbacks), the core slims in ten stages, and the top third is core alone under a spire.
+      const ww = Math.min(13, tw * 0.3);
+      const L0 = tw * 0.62;
+      const rc = ww * 0.95;
+      const steps = rng.int(9, 12);
+      const wingsEnd = rng.range(0.82, 0.9);
+      const dir = rng.chance(0.5) ? 1 : -1;
+      const rot0 = Math.PI / 4;
+      floorAt = (f) => {
+        const q = t(f);
+        const cs = 1 - 0.42 * (Math.floor(q * 10) / 10);
+        const out: (Pt[] | null)[] = [xf(regular(8, rc * cs, rc * cs, Math.PI / 8), 1, 1, 0, cx, cz)];
+        for (let i = 0; i < 4; i++) {
+          const k = dir > 0 ? i : 3 - i;
+          const level = Math.floor((q / wingsEnd) * steps + k / 4);
+          const len = L0 * (1 - level / (steps + 0.6));
+          out.push(len > rc * cs * 1.2 && q < wingsEnd ? xf(wing(len, ww * (1 - (0.25 * level) / steps), rot0 + (i * Math.PI) / 2), 1, 1, 0, cx, cz) : null);
         }
         return out;
       };
@@ -425,7 +454,7 @@ export function generateTower(spec: TowerSpec): HouseModel {
     ? 'spire'
     : rng.weighted<Crown>([['plant', 50], ['helipad', floors >= 28 && rIn >= 8 ? 25 : 0], ['spire', 25]]);
   top.parapet = crown !== 'helipad' && design !== 'flame';
-  top.crownLight = style === 'glass' && rng.chance(0.45);
+  top.crownLight = supertall || (style === 'glass' && rng.chance(0.45));
   let spireH = 0;
   if (crown === 'plant') {
     const s = Math.min(rIn * 1.2, 12);
@@ -437,8 +466,8 @@ export function generateTower(spec: TowerSpec): HouseModel {
   } else if (crown === 'helipad') {
     props.push({ kind: 'helipad', x: tcx, y: topY + 0.02, z: tcz, rot: 0, color: '#3b3e42', color2: '#f2c94c', w: Math.min(rIn * 0.85, 9) });
   } else {
-    spireH = design === 'yTower' ? rng.range(35, 70) : design === 'flame' ? rng.range(15, 35) : rng.range(12, 40);
-    props.push({ kind: 'spire', x: tcx, y: topY + 0.02, z: tcz, rot: 0, color: '#c9ccd1', color2: frame, w: Math.max(0.6, Math.min(rIn * 0.3, 2.5)), h: spireH });
+    spireH = supertall ? rng.range(95, 135) : design === 'yTower' ? rng.range(35, 70) : design === 'flame' ? rng.range(15, 35) : rng.range(12, 40);
+    props.push({ kind: 'spire', x: tcx, y: topY + 0.02, z: tcz, rot: 0, color: '#c9ccd1', color2: frame, w: supertall ? Math.min(rIn * 0.55, 4) : Math.max(0.6, Math.min(rIn * 0.3, 2.5)), h: spireH });
   }
 
   // ---------- rooftop equipment ----------
@@ -454,8 +483,8 @@ export function generateTower(spec: TowerSpec): HouseModel {
     for (let a = 0; a < 40; a++) {
       const ang = rng.range(0, Math.PI * 2);
       const rad = rng.range(0, rIn);
-      const x = tcx + Math.cos(ang) * rad;
-      const z = tcz + Math.sin(ang) * rad;
+      const x = tcx + DM.cos(ang) * rad;
+      const z = tcz + DM.sin(ang) * rad;
       const edge = edgeInfo(top.poly, x, z);
       if (!edge || edge.dist < r + 0.5) continue;
       if (taken.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + r + 0.4)) continue;

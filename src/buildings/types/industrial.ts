@@ -31,6 +31,7 @@ import {
   type RoofSpec,
   type WindowStyle,
 } from '../spec';
+import * as DM from '../../core/dmath';
 
 export type IndustrialForm = 'warehouse' | 'factory';
 
@@ -317,7 +318,7 @@ export function generateIndustrial(spec: IndustrialSpec): HouseModel {
         const h = rng.range(28, 40);
         const rot = rng.range(-0.6, 0.6);
         props.push({ kind: 'turbineTower', x: s.x, y: 0.05, z: s.z, rot, color: '#eeeeea', h });
-        animated.push({ kind: 'rotor', x: s.x - Math.sin(rot) * 1.7, y: h + 0.55, z: s.z - Math.cos(rot) * 1.7, radius: rng.range(9, 12), rot, speed: rng.range(0.9, 1.5) });
+        animated.push({ kind: 'rotor', x: s.x - DM.sin(rot) * 1.7, y: h + 0.55, z: s.z - DM.cos(rot) * 1.7, radius: rng.range(9, 12), rot, speed: rng.range(0.9, 1.5) });
         lights.push({ kind: 'aviation', x: s.x, y: h + 1.2, z: s.z + 0.6, rot: 0 });
       }
     }

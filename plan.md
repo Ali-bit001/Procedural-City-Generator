@@ -92,18 +92,18 @@ src/
 | Phase | Content | Status |
 |---|---|---|
 | **B0** | Building Lab setup: Vite + Three.js, OrbitControls, GUI (seed, count, style, sun), hover info, click to focus, seed in URL, WASD / Q-E movement, ground panning, zoom to cursor, street view | ✅ Done |
-| **B1** | Massing core: polygon extrusion, insets, setbacks, taper, twist, podium + tower, courtyard | 🟨 Convex polygon towers: setbacks, taper, twist |
+| **B1** | Massing core: polygon extrusion, insets, setbacks, taper, twist, podium + tower, courtyard | ✅ Convex polygon towers (setbacks, taper, twist); concave corner buildings from convex parts on angled lots |
 | **B2** | Floors and facade grammar, window shader (UV cells, frames, glass), special ground floor | ✅ Done (window shader) |
 | **B3** | Roofs: flat + parapet, gable, hip, sawtooth, tower crowns, rooftop clutter | ✅ Gable / hip / shed / flat, sawtooth (industrial), tower crowns + rooftop equipment, domes / spires / shikharas (worship) |
-| **B4** | Modern core types: office tower, supertall, mid-rise mixed-use, apartment block (the skyline) | 🟨 Mid-rise, office tower, apartments done |
+| **B4** | Modern core types: office tower, supertall, mid-rise mixed-use, apartment block (the skyline) | ✅ Done (supertall landmark added) |
 | **B5** | Low-rise types: **row house ✅**, **suburban house ✅**, shop, warehouse, factory | ✅ Done (shops in retail, warehouse + factory in industrial) |
-| **B6** | Style system: palettes, realistic/stylized switch, material variation, night mode with lit windows | ⬜ |
-| **B7** | Details and LOD: balconies, awnings, signs, fire escapes, LOD0/1/2, merging, instancing | 🟨 Chunks + 2 LODs done |
-| **B8** | Stress test: 30×30 grid of random buildings at 60 fps, set the performance budget | ⬜ |
+| **B6** | Style system: palettes, realistic/stylized switch, material variation, night mode with lit windows | ✅ Toy / realistic switch for vehicles, aircraft and trees; palettes and night mode were already in |
+| **B7** | Details and LOD: balconies, awnings, signs, fire escapes, LOD0/1/2, merging, instancing | ✅ Three levels per chunk: near detail, far, massing |
+| **B8** | Stress test: 30×30 grid of random buildings at 60 fps, set the performance budget | 🟨 Grid + benchmark built (`?stress=30&bench=20` in the Lab); the 60 fps budget still has to be measured on a real GPU |
 | **B9** | Civic: hospital, clinic, primary / high school, university campus, stadium, train station, bus stand, parking garage, fire station, police station | ✅ Done |
 | **B9a** | Places of worship: mosque (domes, minarets, courtyard, ablution area), church (nave, bell tower / spire, stained glass), Hindu temple (shikhara, mandapa), gurdwara (white domes, sarovar pool) | ✅ Done: 13 architectures incl. Buddhist |
 | **B9b** | Hotels: business tower, resort slab with pool deck, budget roadside motel; porte-cochère drop-off, lit name sign, flags | ✅ Done |
-| **B9c** | Street & public extras (small structures, placed by the city layer): parks (paths, lawns, trees, ponds, playgrounds, gazebos, fountains), plazas, bus stands / shelters, metro entrances, taxi / rickshaw stands, kiosks & newsstands, public toilets, phone / EV charging points, garbage collection points and municipal dumps (skips, compactor trucks, landfill mounds), recycling centres, electrical substations, water towers, telecom towers, police / fire posts, petrol pumps along highways, traffic police booths, roadside chai stalls / dhabas, billboards, graveyards | 🟨 Parks, bus stands, garbage points, waste yard, substations, water towers done |
+| **B9c** | Street & public extras (small structures, placed by the city layer): parks (paths, lawns, trees, ponds, playgrounds, gazebos, fountains), plazas, bus stands / shelters, metro entrances, taxi / rickshaw stands, kiosks & newsstands, public toilets, phone / EV charging points, garbage collection points and municipal dumps (skips, compactor trucks, landfill mounds), recycling centres, electrical substations, water towers, telecom towers, police / fire posts, petrol pumps along highways, traffic police booths, roadside chai stalls / dhabas, billboards, graveyards | 🟨 Parks, bus stands and shelters, garbage points, waste yard, substations, water towers, metro entrances, kiosks, chai stalls, telecom masts, billboards, graveyards done |
 | **B9d** | Industrial: warehouses / logistics, factories (smokestacks, tanks, silos, pipe racks, conveyors, gantry cranes) with animated smoke, fans, cranes and conveyors | ✅ Done |
 | **B10** | City integration (after roads and blocks exist): lots feed `BuildingSpec`s into the same generators | ⬜ |
 
@@ -912,21 +912,47 @@ The user asked to make the city feel much more alive, with screens and billboard
   - `?focus=square`, `?focus=billboard` and `?focus=blimp` fly the camera to each
 - **Known:** at night a light-coloured ad right in front of the camera can look washed out by the bloom.
 
+## Street life, city life, the landmark, and the building systems (done)
+
+The user asked to work through the whole "Next" list.
+
+- **Deterministic generation** (`src/core/dmath.ts`): Node and Chrome gave different `Math.sin`, `cos`, `tan`, `atan`, `atan2`, `exp`, `log` and so on in the last bits, enough to lay out a different city. Generation now uses fdlibm-style versions built only from + − × ÷ and `sqrt` (which are exact everywhere), within 4e-16 of the built-ins. Layout, terrain and buildings use them; meshers and animation keep `Math`. Seeds 1411, 1000, 7 and 4151 gave identical lots, roads and terrain in Node and Chrome.
+- **Street life** (`src/city/traffic.ts`):
+  - **Buses:** two city loops (red and blue, 9 stops each, 3 buses each) and a green bus out to each town. Stops are in the lane on the arterials, with a shelter, bench and flag. Buses wait 7–14 s at each stop.
+  - **Delivery trucks:** 14 depots in industrial and port yards. Trucks drive to shop fronts 300 m–3 km away, stand in the lane for 14–26 s, then go back.
+  - **Motorway traffic:** the carriageways (one lane each way), the 8 cloverleaf ramps (one-way edges, exits leaving the lane 50 m before the ramp, entries joining 50 m after) and the crossroad are in the road graph. 40 visitors come onto the map at either end: about half drive straight through, the rest visit somewhere in town and leave. They are hidden while off the map and enter only into a clear lane. Speeds go up to 26 m/s.
+  - New toy models: a bus and a box delivery truck. Collision checks use each vehicle's own width and length.
+  - **People go indoors:** about 1,200 doors (shop, office, flat and house fronts, from each building's ground-floor wall) plus the station entrances and metro stairs. A passer-by sometimes walks to a door (stations and metros more often), is out of sight for 6–56 s, and comes back out. About 5 % of people are indoors at any moment.
+  - **Fewer jams:** junctions claimed together now also need the street between them to be clear (this fixed a gridlock between two close junctions). Cars in the same lane can follow each other through the motorway's long merge and exit boxes. The look-ahead now sees a bus or truck standing in the lane.
+  - **Cost:** about 5 ms per update for ~600 vehicles and ~1,000 people (the spatial grid is now 32 m, and the look-ahead searches round the middle of its stretch of road).
+- **City life** (`src/city/cityLife.ts`):
+  - **Market squares in the towns:** screens, tickers, vertical signs and crowds, on a smaller scale.
+  - **Nightlife:** about 36 clubs and bars with neon signs, door frames, rope lines, bouncers and queues. Night-only crowds and chat groups.
+  - **Street performers:** breakdancers, buskers, living statues, jugglers and bucket drummers, each with props and a half-ring of watchers. `?focus=performer&act=N`, `?focus=club`, `?focus=townsquare`.
+  - **The island by car:** a road along the bridge deck joins both landings to the streets.
+  - **Terrain fix:** terrain detail now updates once after a build, not only after the camera first moves (the island road had looked buried under sand).
+- **Toy style for the rest:** airliners with studded fuselages and wings, bright plastic liveries and toy wheels; the airport ground equipment in toy yellow and white with studs; helicopters as blocky studded cabins on chunky skids.
+- **Supertall landmark** (tower design `supertall`, one per city as a special): about 480–560 m, an octagonal core with four wings that step back in a spiral, and a lit crown under a 95–135 m spire. It goes on a 54 × 54 m lot in the CBD near the centre, labelled Sky / Horizon / Crown / Pinnacle Tower. `?focus=supertall`.
+- **Small street extras** (`src/city/furniture.ts`, kept clear of hydrants, transformers and bus stops):
+  - metro entrances (stairs under a glass canopy with a lit sign) in the city's centre districts
+  - kiosks
+  - chai stalls (a cart with a stove and kettle under a striped canopy, plastic stools)
+  - telecom masts in residential districts
+  - About 15 metro entrances, 40 kiosks, 85 chai stalls and 8 masts per region.
+- **Graveyards** (civic form `graveyard`): a whitewashed wall with a gateway, a central path, rows of headstones (some crosses), cypress-like trees along the walls and a caretaker's hut. 2–8 per region, in residential districts and towns. `?focus=graveyard`.
+- **B1, corner buildings** (`src/buildings/types/corner.ts`): where avenues meet at an angle, the rectangular lots leave the block corner empty. A third packing pass finds each such corner: two long edges with only the short chamfer between them, the corner where their lines meet. It fits the biggest kite-shaped lot there, minus the chamfer. The building either follows both streets in two wings around a back courtyard (a concave V footprint from two convex volumes, clipped to the lot), or is a single set-back wedge. Offices downtown, flats elsewhere. 12–33 per region. Lots now carry an optional outline (`poly`), used for their ground and the road check. `?focus=corner&n=N`.
+- **B6, visual style switch** (`src/render/visualStyle.ts`): "🎨 style" in the City menu, or `?style=realistic`. Toy is the default. Realistic drops the studs, gives the wheels grey hubs, mutes the paint on cars, buses, trucks, aircraft, ground equipment and helicopters, and uses the classic trees. The layout is the same in both. Switching rebuilds the region with the same seed.
+- **B7:** the chunks already had three levels (near detail within 260 m, far within 900 m, massing everywhere).
+- **B8, stress test** (Building Lab): `?stress=30` (or "🧪 stress grid N×N") lays out 900 random buildings in rows. `&bench=20` orbits the camera for 20 s drawing every frame, then reports average fps, 95th-percentile and worst frame times, draw calls and triangles (stats panel, console, `body[data-bench]`). Headless (CPU rendering): 900 lots, 570 chunks, about 1,300–1,400 draw calls and 1.2 M triangles on screen; generation 0.65 s. Frame rates need a real GPU.
+- **Debug and camera:** `?follow=bus|truck|visitor`, `?focus=busstop&stop=N`, `?warm=N` (runs the traffic N seconds ahead, for screenshots).
+- **Testing:** headless traffic runs, 8 minutes each, on seeds 1000, 7 and 1411:
+  - Every role makes trips: 22–23 bus legs, 13–22 deliveries, 25–45 visitor trips, about 250 car trips.
+  - Car unjams fell to 3–4 % of trips.
+  - Overlap samples are 0–2, except one car-park standoff on seed 1000 (two cars manoeuvring, cleared by the unjam valve).
+  - The port test still connects the port on 39 of 40 seeds, as before. Screenshots checked the bus stop, motorway coach, truck, station, airport (both styles), supertall (day and night), graveyard, metro entrance and corner buildings.
+
 ## Next
-- Check the toy trees on screen (built and measured headlessly only, see above), then frame-rate tuning on the real GPU now that the city, traffic and forests are all bigger.
-- Street life:
-  - buses on routes between the bus stops, delivery trucks to shops and the port
-  - traffic on the motorway and its ramps
-  - pedestrians going into buildings and stations
-  - the last few out-of-sight jams (the unjam valve fires on ~2-5 % of trips)
-- City life: animated screens in other town centres, night-time crowds, street performers, the island reachable by car.
-- Toy style for the rest: aircraft, airport ground equipment, helicopters (and optionally the buildings).
-- Building types still open:
-  - supertall landmark
-  - small street extras: metro entrances, kiosks, graveyards as their own lots, telecom towers, chai stalls
-- Building systems:
-  - B1: concave and irregular footprints, for the angled lots that real blocks produce
-  - B6: realistic style switch
-  - B7: third LOD
-  - B8: stress test
-- Known issue: generation isn't fully deterministic (the browser and Node lay out slightly different cities for the same seed).
+- Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
+- Check the toy trees and the new toy aircraft on screen on a real GPU.
+- Car parks: two cars manoeuvring in the same car park can still block each other until the unjam valve sends one home.
+- The realistic style could also cover the people and the parked buses, trucks and service vehicles in lots (they keep their toy colours).

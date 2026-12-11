@@ -21,6 +21,7 @@
 import { RNG } from '../../core/rng';
 import { DEFAULT_DETAILS, massTop, type DetailOptions, type HouseModel, type Rect, type WindowStyle } from '../spec';
 import { CAR_COLORS, Site, jitter } from './civic/site';
+import * as DM from '../../core/dmath';
 
 export type HotelStyle = 'business' | 'resort' | 'motel' | 'sail' | 'skypark' | 'archTwin' | 'pyramid' | 'cylinders' | 'terraced';
 export const HOTEL_STYLES: HotelStyle[] = ['business', 'resort', 'motel', 'sail', 'skypark', 'archTwin', 'pyramid', 'cylinders', 'terraced'];
@@ -135,18 +136,18 @@ function resort(s: Site): void {
   const pts: [number, number][] = [];
   for (let i = 0; i < 20; i++) {
     const t = (i / 20) * Math.PI * 2;
-    const k = 1 + 0.18 * Math.sin(2 * t + 1.3) + 0.1 * Math.sin(3 * t);
-    pts.push([pcx + Math.cos(t) * rx * k, pcz + Math.sin(t) * rz * k]);
+    const k = 1 + 0.18 * DM.sin(2 * t + 1.3) + 0.1 * DM.sin(3 * t);
+    pts.push([pcx + DM.cos(t) * rx * k, pcz + DM.sin(t) * rz * k]);
   }
   s.water.push({ pts, shore: '#f4f1ea', y: 0.06 });
   const loungers = rng.int(8, 16);
   for (let i = 0; i < loungers; i++) {
     const t = (i / loungers) * Math.PI * 2;
-    const x = pcx + Math.cos(t) * (rx * 1.35 + 2.5);
-    const z = pcz + Math.sin(t) * (rz * 1.35 + 2.5);
+    const x = pcx + DM.cos(t) * (rx * 1.35 + 2.5);
+    const z = pcz + DM.sin(t) * (rz * 1.35 + 2.5);
     if (x < deck.x0 + 1 || x > deck.x1 - 1 || z < deck.z0 + 1.2 || z > deck.z1 - 1) continue;
-    s.props.push({ kind: 'lounger', x, y: 0.06, z, rot: Math.atan2(Math.cos(t), Math.sin(t)), color: rng.pick(['#f4f1ea', '#1f6fb5', brand]) });
-    if (i % 2) s.props.push({ kind: 'parasol', x: x + Math.cos(t) * 1.4, y: 0.06, z: z + Math.sin(t) * 1.4, rot: 0, color: rng.pick(['#f4f1ea', brand, '#e67e22']), w: 1.3 });
+    s.props.push({ kind: 'lounger', x, y: 0.06, z, rot: DM.atan2(DM.cos(t), DM.sin(t)), color: rng.pick(['#f4f1ea', '#1f6fb5', brand]) });
+    if (i % 2) s.props.push({ kind: 'parasol', x: x + DM.cos(t) * 1.4, y: 0.06, z: z + DM.sin(t) * 1.4, rot: 0, color: rng.pick(['#f4f1ea', brand, '#e67e22']), w: 1.3 });
   }
   s.props.push({ kind: 'gazebo', x: deck.x1 - 5, y: 0.05, z: deck.z0 + 5, rot: 0, color: roof, w: 2.6 });
   for (let i = 0; i < 10; i++) s.trees.push({ kind: 'palm', x: deck.x0 + 1.5 + ((deck.x1 - deck.x0 - 3) * i) / 9, z: i % 2 ? deck.z1 + 1.8 : deck.z0 - 0.2 + 3.5, scale: rng.range(0.85, 1.15), rot: rng.range(0, 6.28), color: jitter('#4f8a3a', rng, 0.05), trunkColor: '#8a6a4a' });
@@ -214,7 +215,7 @@ function motel(s: Site): void {
 
 // ---------------------------------------------------------------- landmark hotels
 
-const facing = (fx: number, fz: number) => Math.atan2(-fx, -fz);
+const facing = (fx: number, fz: number) => DM.atan2(-fx, -fz);
 
 interface StackStyle { facade: WindowStyle; frame: string; roof: string; lit: number; crown?: boolean; lobby?: boolean }
 
@@ -229,7 +230,7 @@ function polyStack(s: Site, floors: number, fh: number, baseY: number, foot: (f:
 }
 
 const circle = (cx: number, cz: number, r: number, n = 16): [number, number][] =>
-  Array.from({ length: n }, (_, i) => [cx + Math.cos((i / n) * Math.PI * 2) * r, cz + Math.sin((i / n) * Math.PI * 2) * r] as [number, number]);
+  Array.from({ length: n }, (_, i) => [cx + DM.cos((i / n) * Math.PI * 2) * r, cz + DM.sin((i / n) * Math.PI * 2) * r] as [number, number]);
 
 /** Strut prop between two lot points (y included). */
 function strut(s: Site, a: [number, number, number], b: [number, number, number], w: number, color: string): void {
@@ -259,7 +260,7 @@ function sail(s: Site): void {
   const foot = (f: number): [number, number][] => {
     const t = Math.min(0.985, f / floors);
     const wid = Wm * (1 - 0.78 * Math.pow(t, 1.15));
-    const dep = Dm * Math.pow(1 - t, 0.55) * (0.78 + 0.22 * Math.sin(Math.PI * t));
+    const dep = Dm * Math.pow(1 - t, 0.55) * (0.78 + 0.22 * DM.sin(Math.PI * t));
     return Array.from({ length: 11 }, (_, k) => {
       const u = -1 + (2 * k) / 10;
       return [cx + (u * wid) / 2, zb - dep * (1 - u * u) - 0.5] as [number, number];
@@ -290,7 +291,7 @@ function sail(s: Site): void {
     const lx = cx + sx * (W / 4 + 2);
     const pts: [number, number][] = Array.from({ length: 18 }, (_, i) => {
       const a = (i / 18) * Math.PI * 2;
-      return [lx + Math.cos(a) * (W / 4 - 6) * (1 + 0.08 * Math.sin(3 * a)), lz + Math.sin(a) * (lz - 4)] as [number, number];
+      return [lx + DM.cos(a) * (W / 4 - 6) * (1 + 0.08 * DM.sin(3 * a)), lz + DM.sin(a) * (lz - 4)] as [number, number];
     });
     s.water.push({ pts, shore: '#e9dcc4', y: 0.06 });
     for (const dz of [-6, 0, 6]) s.animated.push({ kind: 'spray', x: lx, y: 0.1, z: lz + dz, height: 4, radius: 0.6 });
@@ -463,13 +464,13 @@ function terraced(s: Site): void {
   const pcz = (deck.z0 + deck.z1) / 2;
   const rx = (deck.x1 - deck.x0) * 0.32;
   const rz = (deck.z1 - deck.z0) * 0.3;
-  s.water.push({ pts: Array.from({ length: 20 }, (_, i) => { const t = (i / 20) * Math.PI * 2; const k = 1 + 0.15 * Math.sin(2 * t + 0.7) + 0.1 * Math.sin(3 * t); return [pcx + Math.cos(t) * rx * k, pcz + Math.sin(t) * rz * k] as [number, number]; }), shore: '#f4f1ea', y: 0.06 });
+  s.water.push({ pts: Array.from({ length: 20 }, (_, i) => { const t = (i / 20) * Math.PI * 2; const k = 1 + 0.15 * DM.sin(2 * t + 0.7) + 0.1 * DM.sin(3 * t); return [pcx + DM.cos(t) * rx * k, pcz + DM.sin(t) * rz * k] as [number, number]; }), shore: '#f4f1ea', y: 0.06 });
   for (let i = 0; i < 12; i++) {
     const t = (i / 12) * Math.PI * 2;
-    const x = pcx + Math.cos(t) * (rx * 1.3 + 2.5);
-    const z = pcz + Math.sin(t) * (rz * 1.3 + 2.5);
+    const x = pcx + DM.cos(t) * (rx * 1.3 + 2.5);
+    const z = pcz + DM.sin(t) * (rz * 1.3 + 2.5);
     if (x < deck.x0 + 1 || x > deck.x1 - 1 || z < deck.z0 + 1.2 || z > deck.z1 - 1) continue;
-    s.props.push({ kind: 'lounger', x, y: 0.06, z, rot: Math.atan2(Math.cos(t), Math.sin(t)), color: '#f4f1ea' });
+    s.props.push({ kind: 'lounger', x, y: 0.06, z, rot: DM.atan2(DM.cos(t), DM.sin(t)), color: '#f4f1ea' });
   }
   for (let i = 0; i < 8; i++) s.trees.push({ kind: 'palm', x: deck.x0 + 2 + ((deck.x1 - deck.x0 - 4) * i) / 7, z: deck.z1 + 1.5 > D - 1 ? deck.z1 - 1.5 : deck.z1 + 1.5, scale: rng.range(0.9, 1.2), rot: rng.range(0, 6), color: jitter('#4f8a3a', rng, 0.05), trunkColor: '#8a6a4a' });
   s.trees_({ x0: 0, x1: W, z0: 0, z1: z0 - 6 }, 6, [['palm', 3], ['round', 1]]);

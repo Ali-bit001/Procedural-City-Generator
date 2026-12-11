@@ -12,6 +12,7 @@ import type { RNG } from '../../../core/rng';
 import { treeColor } from '../../details/planting';
 import type { Rect, Tree, Walkway } from '../../spec';
 import type { Site } from './site';
+import * as DM from '../../../core/dmath';
 
 export type Pt = [number, number];
 
@@ -36,8 +37,8 @@ export function blobPoly(rng: RNG, cx: number, cz: number, rx: number, rz: numbe
   const out: Pt[] = [];
   for (let i = 0; i < n; i++) {
     const t = (i / n) * Math.PI * 2;
-    const k = 1 + a2 * Math.sin(2 * t + p1) + a3 * Math.sin(3 * t + p2) + 0.04 * rough * Math.sin(5 * t + p3) + rng.range(-0.025, 0.025) * rough;
-    out.push([cx + Math.cos(t) * rx * k, cz + Math.sin(t) * rz * k]);
+    const k = 1 + a2 * DM.sin(2 * t + p1) + a3 * DM.sin(3 * t + p2) + 0.04 * rough * DM.sin(5 * t + p3) + rng.range(-0.025, 0.025) * rough;
+    out.push([cx + DM.cos(t) * rx * k, cz + DM.sin(t) * rz * k]);
   }
   return out;
 }
@@ -295,7 +296,7 @@ export function buildNetwork(s: Site, nodes: GNode[], o: NetworkOpts): Walkway[]
     const e1: Pt = [a.x + ux * t1, a.z + uz * t1];
     walks.push({ pts: [trimFrom(a, P(b)), e0], width: o.width }, { pts: [e1, trimFrom(b, P(a))], width: o.width });
     const span = t1 - t0;
-    s.props.push({ kind: 'footbridge', x: (e0[0] + e1[0]) / 2, y: 0.02, z: (e0[1] + e1[1]) / 2, rot: Math.atan2(ux, uz), color: o.bridgeColor ?? '#9a7550', color2: o.railColor ?? '#5a3e2b', w: o.width + 0.4, d: span + 0.4, h: Math.min(1.8, 0.7 + span * 0.05) });
+    s.props.push({ kind: 'footbridge', x: (e0[0] + e1[0]) / 2, y: 0.02, z: (e0[1] + e1[1]) / 2, rot: DM.atan2(ux, uz), color: o.bridgeColor ?? '#9a7550', color2: o.railColor ?? '#5a3e2b', w: o.width + 0.4, d: span + 0.4, h: Math.min(1.8, 0.7 + span * 0.05) });
   }
   for (const start of plain) {
     if (used.has(start)) continue;
@@ -399,7 +400,7 @@ export function furnishWalks(s: Site, walks: Walkway[], every: number, ok: (x: n
           const bzp = z - nz * (off + 0.75);
           // bench faces the walk: its front (-z local) must point along +n
           if (ok(bxp, bzp)) {
-            s.props.push({ kind: 'bench', x: bxp, y: 0.05, z: bzp, rot: Math.atan2(-nx, -nz), color: '#6b4a33' });
+            s.props.push({ kind: 'bench', x: bxp, y: 0.05, z: bzp, rot: DM.atan2(-nx, -nz), color: '#6b4a33' });
             if (rng.chance(0.3) && ok(bxp + tx * 1.4, bzp + tz * 1.4)) s.props.push({ kind: 'litterBin', x: bxp + tx * 1.4, y: 0.05, z: bzp + tz * 1.4, rot: 0, color: '#2d4f3c' });
           }
         }
@@ -437,8 +438,8 @@ export function plantClumps(s: Site, count: number, ok: (x: number, z: number, r
       // Box-Muller
       const u = Math.max(1e-6, rng.next());
       const v = rng.next();
-      const rr = sigma * Math.sqrt(-2 * Math.log(u));
-      if (tryTree(cx + Math.cos(6.283 * v) * rr, cz + Math.sin(6.283 * v) * rr, rng.chance(0.8) ? kind : pickKind())) planted++;
+      const rr = sigma * Math.sqrt(-2 * DM.log(u));
+      if (tryTree(cx + DM.cos(6.283 * v) * rr, cz + DM.sin(6.283 * v) * rr, rng.chance(0.8) ? kind : pickKind())) planted++;
       if (k >= size && rng.chance(0.5)) break;
     }
   }

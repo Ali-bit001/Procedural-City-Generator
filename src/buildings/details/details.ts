@@ -20,6 +20,7 @@ import {
   type PropKind,
   type Rect,
 } from '../spec';
+import * as DM from '../../core/dmath';
 
 const HALF_PI = Math.PI / 2;
 
@@ -45,7 +46,7 @@ export class YardPlacer {
   place(region: Rect, w: number, d: number, rots: number[] = [0, HALF_PI, Math.PI, -HALF_PI], pad = 0.5, attempts = 30) {
     for (let i = 0; i < attempts; i++) {
       const rot = this.rng.pick(rots);
-      const swap = Math.abs(Math.sin(rot)) > 0.5;
+      const swap = Math.abs(DM.sin(rot)) > 0.5;
       const fw = swap ? d : w;
       const fd = swap ? w : d;
       if (region.x1 - region.x0 < fw || region.z1 - region.z0 < fd) return null;

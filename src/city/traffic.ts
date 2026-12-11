@@ -23,7 +23,7 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, MeshBuilder, col, type BucketName } from '../buildings/mesher/MeshBuilder';
-import { drawToyCar, toyTypeOf, toyWheel, TOY_CARS, TOY_COLORS } from '../buildings/mesher/toyMesher';
+import { drawToyCar, toyTypeOf, toyWheel, TOY_BUS, TOY_CARS, TOY_COLORS, TOY_TRUCK } from '../buildings/mesher/toyMesher';
 import { carType } from '../buildings/mesher/vehicleMesher';
 import type { HouseModel } from '../buildings/spec';
 import type { CityMaterials } from '../render/materials';
@@ -32,7 +32,9 @@ import type { CityChunks } from './cityChunks';
 import { incidence, nodeKey, signalGroup, type SignalHead } from './furniture';
 import { inset, type P2 } from './graph';
 import type { CityLayout, CityLot } from './layout';
-import { MW } from './motorway';
+import { MW, type Motorway } from './motorway';
+import { stationDoors } from './railMesh';
+import { paint } from '../render/visualStyle';
 import { colorBox, personGeometries, toyPlastic, HAIR, PANTS, SHIRT, SKIN } from './toyPeople';
 
 // ---------------------------------------------------------------- road graph
@@ -59,6 +61,8 @@ interface GEdge {
   speed: number;
   /** Lots may join it (streets and rural roads, not highways). */
   access: boolean;
+  /** Driven a -> b only, its polyline the lane itself (the motorway's carriageways, its ramps). */
+  oneway: boolean;
 }
 interface Signal {
   x: number;
@@ -96,6 +100,8 @@ interface Path {
   pts: PPt[];
   cum: number[];
   events: JEvent[];
+  /** Starts in the lane (no pulling out of a lot). */
+  kerbStart: boolean;
 }
 interface Spot {
   /** Parked centre and the direction the car faces when parked there. */
@@ -110,8 +116,16 @@ interface Spot {
   /** Road access: edge and arc position. */
   e: number;
   s: number;
+  /** A stop in the lane itself (bus stops, deliveries, the motorway's ends), driven through in `dir`. */
+  kerb?: boolean;
+  dir?: 1 | -1;
 }
 interface Car {
+  /** car: a resident's; bus: on a route of stops; truck: deliveries from a depot; visitor: in off the motorway. */
+  role: 'car' | 'bus' | 'truck' | 'visitor';
+  /** Bus: its stops (in order, looping) and the one it's at. */
+  stops: Spot[];
+  stopIdx: number;
   type: number;
   slot: number;
   color: THREE.Color;
@@ -153,6 +167,8 @@ interface Loop {
   y: number;
   /** Per vertex: a crossing to another loop's vertex, if there is one. */
   cross: ({ to: number; k: number } | null)[];
+  /** Front doors (and station entrances) off this walk: where on the walk, and the door itself. */
+  doors: { s: number; x: number; y: number; z: number; station: boolean }[];
 }
 interface Ped {
   loop: number;
@@ -160,7 +176,10 @@ interface Ped {
   dir: 1 | -1;
   speed: number;
   slot: number;
-  state: 'walk' | 'wait' | 'cross';
+  /** enter / leave: walking between the sidewalk and a door; inside: out of sight for a while. */
+  state: 'walk' | 'wait' | 'cross' | 'enter' | 'inside' | 'leave';
+  /** The door last passed (so one person doesn't keep popping into the same shop). */
+  lastDoor: number;
   timer: number;
   /** Crossing: from (ax, az) to (bx, bz), and where to carry on. */
   ax: number;
@@ -189,7 +208,12 @@ interface Ped {
 }
 
 
-const CAR_HALF_W = 1.02; // toy cars' half width (tyres included)
+/** Spatial grid cell (m) for finding who is near. */
+const GRID = 32;
+/** A vehicle's half width (tyres included). */
+const halfW = (c: { type: number }) => TOY_CARS[c.type].hw + 0.04;
+/** Visitors waiting off the map to come in are neither drawn nor in anybody's way. */
+const offMap = (c: Car) => c.role === 'visitor' && c.state === 'home';
 
 export class TrafficSystem {
   readonly root = new THREE.Group();
@@ -209,6 +233,14 @@ export class TrafficSystem {
   private grid = new Map<number, (Car | Ped)[]>();
   private plastic = toyPlastic();
   private edgeHash = new Map<string, number[]>();
+  /** Delivery stops in front of shops, the motorway's ends (where visitors come in and leave). */
+  private shops: Spot[] = [];
+  private sources: Spot[] = [];
+  private sinks: Spot[] = [];
+  private mwMarks: { x: number; z: number; sink: boolean }[] = [];
+  private shelters = new MeshBuilder();
+  /** Bus stops (for the camera). */
+  busStops: THREE.Vector3[] = [];
 
   get count(): { cars: number; peds: number } {
     return { cars: this.cars.length, peds: this.peds.length };
@@ -222,10 +254,14 @@ export class TrafficSystem {
   }
 
   /** The nearest car on the move (or person walking) to (x, z), for a follow camera; null if none. */
-  pick(kind: 'car' | 'person', x: number, z: number): { x: number; y: number; z: number; hx: number; hz: number; active: () => boolean } | null {
+  pick(kind: 'car' | 'person' | 'bus' | 'truck' | 'visitor', x: number, z: number): { x: number; y: number; z: number; hx: number; hz: number; active: () => boolean } | null {
     let best: Car | Ped | null = null;
     let bd = Infinity;
-    for (const a of kind === 'car' ? this.cars.filter((c) => c.state === 'drive' && c.v > 1) : this.peds.filter((p) => p.state === 'walk')) {
+    const pool =
+      kind === 'person' ? this.peds.filter((p) => p.state === 'walk')
+      : kind === 'car' ? this.cars.filter((c) => c.state === 'drive' && c.v > 1)
+      : this.cars.filter((c) => c.role === kind && c.state === 'drive');
+    for (const a of pool) {
       const d = Math.hypot(a.x - x, a.z - z);
       if (d < bd) {
         bd = d;
@@ -234,7 +270,8 @@ export class TrafficSystem {
     }
     if (!best) return null;
     const b = best;
-    return Object.assign(b, { active: () => ('home' in b ? (b as Car).state === 'drive' : true) });
+    // A bus stays the followee at its stops.
+    return Object.assign(b, { active: () => ('home' in b ? (b as Car).state === 'drive' || (b as Car).role === 'bus' : true) });
   }
 
   /** A signalised junction near (x, z) with the most sidewalk walks round it (for a look at the traffic). */
@@ -273,9 +310,15 @@ export class TrafficSystem {
     this.pedMeshes = {};
     this.lampMeshes = [];
     this.edgeHash.clear();
+    this.shops = [];
+    this.sources = [];
+    this.sinks = [];
+    this.mwMarks = [];
+    this.shelters = new MeshBuilder();
+    this.busStops = [];
   }
 
-  build(o: { layout: CityLayout; map: TerrainMap; chunks: CityChunks; mats: CityMaterials; signals: { x: number; z: number; heads: SignalHead[] }[]; seed: number }): void {
+  build(o: { layout: CityLayout; map: TerrainMap; chunks: CityChunks; mats: CityMaterials; signals: { x: number; z: number; heads: SignalHead[] }[]; metros?: { x: number; y: number; z: number }[]; seed: number }): void {
     this.dispose();
     let sd = (o.seed % 2147483646) + 11;
     this.rand = () => {
@@ -284,7 +327,9 @@ export class TrafficSystem {
     };
     this.buildGraph(o.layout, o.map, o.signals);
     this.buildSpots(o.layout, o.chunks);
+    this.buildFleet(o.layout, o.chunks, o.map);
     this.buildLoops(o.layout);
+    this.buildDoors(o.layout, o.chunks, o.map, o.metros ?? []);
     this.buildMeshes(o.mats);
     this.update(0);
   }
@@ -303,7 +348,7 @@ export class TrafficSystem {
       }
       return n;
     };
-    const addEdge = (pts: { x: number; y: number; z: number }[], hw: number, speed: number, access: boolean) => {
+    const addEdge = (pts: { x: number; y: number; z: number }[], hw: number, speed: number, access: boolean, oneway = false) => {
       if (pts.length < 2) return;
       const cum = [0];
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
@@ -313,19 +358,24 @@ export class TrafficSystem {
       const b = nodeAt(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[pts.length - 1].z);
       if (a === b) return;
       const e = this.edges.length;
-      this.edges.push({ a, b, pts, cum, len, hw, speed, access });
+      this.edges.push({ a, b, pts, cum, len, hw, speed, access, oneway });
       this.nodes[a].edges.push(e);
       this.nodes[b].edges.push(e);
     };
     const roads = layout.roads.filter((r) => !r.rail);
     for (const r of roads) addEdge([{ x: r.ax, y: r.ay, z: r.az }, { x: r.bx, y: r.by, z: r.bz }], r.hw, r.hw >= 6 ? 13 : r.hw >= 4.5 ? 10.5 : 8.5, true);
     for (const l of map.links) if (l.kind === 'highway') addEdge(l.pts.map((p) => ({ x: p.x, y: p.y, z: p.z })), l.width / 2, 17, false);
-    if (layout.motorway) addEdge(layout.motorway.interchange.cross.map((p) => ({ ...p })), MW.crossHw, 13, false);
+    if (layout.motorway) this.motorwayGraph(layout.motorway, map, addEdge);
+    // Over the bridge to the island.
+    if (layout.bridgeRoad) addEdge(layout.bridgeRoad.pts.map((p) => ({ ...p })), layout.bridgeRoad.hw, 15, false);
     // Junction radii from the layout's junction discs.
     for (const n of layout.nodes) {
       const k = index.get(nodeKey(n.x, n.z));
       if (k !== undefined) this.nodes[k].r = n.r;
     }
+    // Where ramps leave and join the motorway (and meet the crossroad) the roads run side by side for a
+    // long way: a big junction box, so a merge is claimed as a whole.
+    for (const N of this.nodes) if (N.edges.length >= 3 && N.edges.some((e) => this.edges[e].oneway)) N.r = 15;
     // Signals (the same junctions and phase groups the street furniture drew).
     const inc = incidence(roads);
     for (const s of sigs) {
@@ -395,6 +445,7 @@ export class TrafficSystem {
   }
 
   private laneOff(e: GEdge): number {
+    if (e.oneway) return 0;
     return e.hw >= 6 ? e.hw * 0.72 : Math.max(1.35, e.hw * 0.5);
   }
 
@@ -483,11 +534,297 @@ export class TrafficSystem {
       perType.set(c.type, slot + 1);
       const d = TOY_CARS[c.type];
       this.cars.push({
-        type: c.type, slot, color: new THREE.Color(c.color), home: c.spot, dest: null, stall: -1, state: 'home', goingHome: false,
+        role: 'car', stops: [], stopIdx: 0, type: c.type, slot, color: paint(c.color), home: c.spot, dest: null, stall: -1, state: 'home', goingHome: false,
         timer: this.rand() < 0.4 ? this.rand() * 2 : 4 + this.rand() * 40, path: null, s: 0, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0, drawn: false,
         x: c.spot.x, y: c.spot.y, z: c.spot.z, hx: c.spot.f[0], hz: c.spot.f[1], wheel: 0, halfLen: (d.zr - d.zf) / 2, waitNode: -1,
       });
     }
+  }
+
+  /**
+   * The motorway in the road graph: one lane each way (one-way edges on the right-hand lanes), the
+   * cloverleaf's eight ramps (one-way, exits leaving the lane 50 m before the ramp, entries joining it
+   * 50 m after), and the crossroad over it (split where the ramps meet it). Marks where the carriageways
+   * come onto and leave the map (visitors arrive and go there).
+   */
+  private motorwayGraph(mw: Motorway, map: TerrainMap, addEdge: (pts: { x: number; y: number; z: number }[], hw: number, speed: number, access: boolean, oneway?: boolean) => void): void {
+    type XYZ = { x: number; y: number; z: number };
+    const LANE = 11; // the right-hand lane's centre (lane lines at 2, 5.6, 9.2, 12.8 m from the median)
+    const P = mw.pts;
+    const ic = mw.interchange;
+    const tangent = (i: number): P2 => {
+      const a = P[Math.max(0, i - 1)];
+      const b = P[Math.min(P.length - 1, i + 1)];
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return [(b.x - a.x) / l, (b.z - a.z) / l];
+    };
+    // Right of travel along the points is (-tz, tx).
+    const fwd: XYZ[] = P.map((p, i) => {
+      const t = tangent(i);
+      return { x: p.x - t[1] * LANE, y: p.y, z: p.z + t[0] * LANE };
+    });
+    const bwd: XYZ[] = P.map((p, i) => {
+      const t = tangent(i);
+      return { x: p.x + t[1] * LANE, y: p.y, z: p.z - t[0] * LANE };
+    }).reverse();
+    const arc = (pts: XYZ[]) => {
+      const c = [0];
+      for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+      return c;
+    };
+    const at = (pts: XYZ[], cum: number[], s: number): XYZ => {
+      let k = 1;
+      while (k < cum.length - 1 && cum[k] < s) k++;
+      const f = Math.max(0, Math.min(1, (s - cum[k - 1]) / (cum[k] - cum[k - 1] || 1)));
+      const a = pts[k - 1];
+      const b = pts[k];
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f };
+    };
+    const project = (pts: XYZ[], cum: number[], x: number, z: number): number => {
+      let best = 0;
+      let bd = Infinity;
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L2));
+        const d = Math.hypot(x - a.x - dx * t, z - a.z - dz * t);
+        if (d < bd) {
+          bd = d;
+          best = cum[k] + Math.sqrt(L2) * t;
+        }
+      }
+      return best;
+    };
+    /** Cut a polyline at arc positions; neighbouring pieces share the cut point. */
+    const cut = (pts: XYZ[], cum: number[], cuts: number[]): XYZ[][] => {
+      const cs = [...new Set(cuts.map((c) => Math.round(c * 100) / 100))].filter((c) => c > 1 && c < cum[cum.length - 1] - 1).sort((a, b) => a - b);
+      const out: XYZ[][] = [];
+      let cur: XYZ[] = [pts[0]];
+      let k = 1;
+      for (const c of cs) {
+        while (k < pts.length && cum[k] < c) cur.push(pts[k++]);
+        const q = at(pts, cum, c);
+        cur.push(q);
+        out.push(cur);
+        cur = [q];
+      }
+      while (k < pts.length) cur.push(pts[k++]);
+      out.push(cur);
+      return out.filter((o) => o.length >= 2);
+    };
+    const lanes = { f: { pts: fwd, cum: arc(fwd), cuts: [] as number[] }, b: { pts: bwd, cum: arc(bwd), cuts: [] as number[] } };
+    const cross: XYZ[] = ic.cross.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+    const crossCum = arc(cross);
+    const crossCuts: number[] = [];
+    const ramps: XYZ[][] = [];
+    for (const r of ic.ramps) {
+      if (r.length < 3) continue;
+      const M = r[0];
+      const C = r[r.length - 1];
+      let i0 = 0;
+      let bd = Infinity;
+      P.forEach((p, i) => {
+        const d = Math.hypot(p.x - M.x, p.z - M.z);
+        if (d < bd) {
+          bd = d;
+          i0 = i;
+        }
+      });
+      const t = tangent(i0);
+      const side = -(M.x - P[i0].x) * t[1] + (M.z - P[i0].z) * t[0];
+      const L = side > 0 ? lanes.f : lanes.b;
+      const travel: P2 = side > 0 ? t : [-t[0], -t[1]];
+      const tr = [r[1].x - r[0].x, r[1].z - r[0].z];
+      const exit = travel[0] * tr[0] + travel[1] * tr[1] > 0;
+      const sM = project(L.pts, L.cum, M.x, M.z);
+      const sA = exit ? sM - 50 : sM + 50;
+      L.cuts.push(sA);
+      const A = at(L.pts, L.cum, Math.round(sA * 100) / 100);
+      const sC = Math.round(project(cross, crossCum, C.x, C.z) * 100) / 100;
+      crossCuts.push(sC);
+      const B = at(cross, crossCum, sC);
+      const body = r.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+      ramps.push(exit ? [A, ...body, B] : [B, ...body.reverse(), A]);
+    }
+    for (const L of [lanes.f, lanes.b]) for (const piece of cut(L.pts, L.cum, L.cuts)) addEdge(piece, 1.9, 26, false, true);
+    for (const piece of cut(cross, crossCum, crossCuts)) addEdge(piece, MW.crossHw, 13, false);
+    for (const r of ramps) addEdge(r, MW.rampHw, 12, false, true);
+    // Where each carriageway comes onto the map and leaves it.
+    const inside = (p: XYZ) => Math.abs(p.x) < map.size / 2 - 60 && Math.abs(p.z) < map.size / 2 - 60;
+    for (const L of [lanes.f, lanes.b]) {
+      const first = L.pts.findIndex(inside);
+      let last = -1;
+      L.pts.forEach((p, i) => inside(p) && (last = i));
+      if (first < 0 || last - first < 20) continue;
+      const a = L.pts[first + 2];
+      const b = L.pts[last - 2];
+      this.mwMarks.push({ x: a.x, z: a.z, sink: false }, { x: b.x, z: b.z, sink: true });
+    }
+  }
+
+  /**
+   * The working vehicles and the visitors: buses round rings of stops in the city and out to each town;
+   * delivery trucks from depots in the industrial and port districts to shop fronts; visitors who come in
+   * off the motorway (through traffic, or a stop in town and back out).
+   */
+  private buildFleet(layout: CityLayout, chunks: CityChunks, map: TerrainMap): void {
+    const reach = this.mainComponent();
+    const types = new Map<number, number>();
+    for (const c of this.cars) types.set(c.type, Math.max(types.get(c.type) ?? 0, c.slot + 1));
+    const kerb = (ei: number, s: number, dir: 1 | -1): Spot => {
+      const L = this.laneAt(this.edges[ei], s, dir);
+      return { x: L.x, y: L.y, z: L.z, f: [L.dx, L.dz], mx: L.x, mz: L.z, out: [L.dx, L.dz], e: ei, s, kerb: true, dir };
+    };
+    const add = (role: Car['role'], type: number, color: string, home: Spot, state: Car['state'], timer: number, stops: Spot[] = [], stopIdx = 0) => {
+      const slot = types.get(type) ?? 0;
+      types.set(type, slot + 1);
+      const d = TOY_CARS[type];
+      const at = stops.length ? stops[stopIdx % stops.length] : home;
+      this.cars.push({
+        role, stops, stopIdx, type, slot, color: paint(color), home, dest: stops.length ? at : null, stall: -1, state, goingHome: false, timer, path: null, s: 0, v: 0, i: 0, ev: 0,
+        grantUntil: -1, stuckT: 0, drawn: false, x: at.x, y: at.y, z: at.z, hx: at.f[0], hz: at.f[1], wheel: 0, halfLen: (d.zr - d.zf) / 2, waitNode: -1,
+      });
+    };
+    // ---- Buses.
+    const arterials = this.edges.map((e, i) => ({ e, i })).filter(({ e }) => !e.oneway && e.access && e.hw >= 4.5 && e.len >= 60 && reach.has(e.a));
+    const used = new Set<number>();
+    const stopNear = (x: number, z: number, maxD: number, along?: P2): Spot | null => {
+      let best: { i: number; d: number } | null = null;
+      for (const { e, i } of arterials) {
+        if (used.has(i)) continue;
+        const m = this.edgeAt(e, e.len / 2);
+        const d = Math.hypot(m.x - x, m.z - z);
+        if (d < maxD && (!best || d < best.d)) best = { i, d };
+      }
+      if (!best) return null;
+      used.add(best.i);
+      const e = this.edges[best.i];
+      const m = this.edgeAt(e, e.len / 2);
+      const dir: 1 | -1 = along ? (m.tx * along[0] + m.tz * along[1] >= 0 ? 1 : -1) : this.rand() < 0.5 ? 1 : -1;
+      return kerb(best.i, e.len / 2, dir);
+    };
+    const city = map.sites.find((st) => st.kind === 'city');
+    const routes: { stops: Spot[]; color: string; buses: number }[] = [];
+    if (city) {
+      for (const [rho, color, buses] of [[0.33, '#e8352c', 3], [0.66, '#2f7de1', 3]] as const) {
+        const stops: Spot[] = [];
+        const a0 = this.rand() * Math.PI * 2;
+        for (let k = 0; k < 9; k++) {
+          const a = a0 + (k / 9) * Math.PI * 2;
+          const stop = stopNear(city.x + Math.cos(a) * rho * city.r, city.z + Math.sin(a) * rho * city.r, rho * city.r * 0.4, [-Math.sin(a), Math.cos(a)]);
+          if (stop) stops.push(stop);
+        }
+        if (stops.length >= 4) routes.push({ stops, color, buses });
+      }
+      for (const t of map.sites.filter((st) => st.kind === 'town')) {
+        const a = stopNear(city.x, city.z, city.r * 0.3);
+        const b = stopNear(t.x, t.z, t.r * 0.6);
+        if (a && b) routes.push({ stops: [a, b], color: '#2fbf4f', buses: 1 });
+      }
+    }
+    for (const r of routes) {
+      for (let k = 0; k < r.buses; k++) add('bus', TOY_BUS, r.color, r.stops[0], 'away', 2 + this.rand() * 10, r.stops, Math.floor((k * r.stops.length) / r.buses));
+      for (const st of r.stops) this.shelter(st);
+    }
+    // ---- Delivery trucks: a depot yard each (clear ground behind the gate), shop fronts to call at.
+    const v = new THREE.Vector3();
+    const world = (lot: CityLot, x: number, z: number) => v.set(x, 0, z).applyMatrix4(lot.matrix).clone();
+    const dirW = (lot: CityLot, dx: number, dz: number): P2 => {
+      const a = world(lot, 0, 0);
+      const b = world(lot, dx, dz);
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return [(b.x - a.x) / l, (b.z - a.z) / l];
+    };
+    const FIRMS = ['#e8352c', '#2f7de1', '#2fbf4f', '#f5c21b', '#ff8a1f', '#9b4dd6'];
+    let depots = 0;
+    layout.lots.forEach((lot, li) => {
+      if (lot.site < 0) return;
+      const w = lot.plan.w;
+      const k = lot.plan.kind;
+      if (k === 'retail') {
+        // A delivery stop in the lane in front of the shop.
+        const f = world(lot, w / 2, -1.6);
+        const ne = this.nearestEdge(f.x, f.z, 16);
+        if (!ne) return;
+        const e = this.edges[ne.e];
+        if (!reach.has(e.a) || ne.s < this.trimOn(e, e.a) + 10 || ne.s > e.len - this.trimOn(e, e.b) - 10) return;
+        const m = this.edgeAt(e, ne.s);
+        const side = -(f.x - m.x) * m.tz + (f.z - m.z) * m.tx;
+        this.shops.push(kerb(ne.e, ne.s, side > 0 ? 1 : -1));
+        return;
+      }
+      if (depots >= 14 || (k !== 'industrial' && lot.district !== 'port') || this.rand() > 0.35) return;
+      const model: HouseModel = chunks.ensureModel(li);
+      const ly = lot.matrix.elements[13];
+      for (const x of [w * 0.5, w * 0.3, w * 0.7]) {
+        if (x < 3 || x > w - 3) continue;
+        if (model.masses.some((m) => m.rect.x0 < x + 2.4 && m.rect.x1 > x - 2.4 && m.rect.z0 < 15 && m.rect.z1 > -0.5)) continue;
+        if (model.props.some((p) => Math.abs(p.x - x) < 2.6 && p.z > -3 && p.z < 15)) continue;
+        const mth = world(lot, x, -1.6);
+        const ne = this.nearestEdge(mth.x, mth.z, 16);
+        if (!ne || !reach.has(this.edges[ne.e].a)) continue;
+        const e = this.edges[ne.e];
+        if (ne.s < 10 || ne.s > e.len - 10) continue;
+        const p = world(lot, x, 9.5);
+        const spot: Spot = { x: p.x, y: ly + 0.05, z: p.z, f: dirW(lot, 0, -1), mx: mth.x, mz: mth.z, out: dirW(lot, 0, -1), e: ne.e, s: ne.s };
+        add('truck', TOY_TRUCK, FIRMS[depots % FIRMS.length], spot, 'home', 3 + this.rand() * 60);
+        depots++;
+        break;
+      }
+    });
+    // ---- Visitors off the motorway.
+    for (const mk of this.mwMarks) {
+      let best: { e: number; s: number; d: number } | null = null;
+      this.edges.forEach((e, ei) => {
+        if (!e.oneway || e.access) return;
+        for (let k = 0; k + 1 < e.pts.length; k++) {
+          const a = e.pts[k];
+          const d = Math.hypot(a.x - mk.x, a.z - mk.z);
+          if (!best || d < best.d) best = { e: ei, s: e.cum[k], d };
+        }
+      });
+      if (!best) continue;
+      const b = best as { e: number; s: number; d: number };
+      const e = this.edges[b.e];
+      const sp = kerb(b.e, Math.max(5, Math.min(e.len - 5, b.s)), 1);
+      (mk.sink ? this.sinks : this.sources).push(sp);
+    }
+    if (this.sources.length && this.sinks.length) {
+      for (let k = 0; k < 40; k++) {
+        const r = this.rand();
+        const type = r < 0.14 ? TOY_TRUCK : r < 0.19 ? TOY_BUS : Math.floor(this.rand() * 6);
+        const color = type === TOY_BUS ? '#f4f4f2' : TOY_COLORS[Math.floor(this.rand() * TOY_COLORS.length)];
+        add('visitor', type, color, this.sources[k % this.sources.length], 'home', this.rand() * 50);
+      }
+    }
+  }
+
+  /** A bus shelter on the sidewalk beside a stop: back wall, roof, bench and the stop's sign. */
+  private shelter(st: Spot): void {
+    const e = this.edges[st.e];
+    const L = this.laneAt(e, st.s, st.dir ?? 1);
+    const out = e.hw + 2.1; // from the centreline to the sidewalk's middle
+    const rx = -L.dz;
+    const rz = L.dx;
+    const p = this.edgeAt(e, st.s);
+    const x = p.x + rx * out;
+    const z = p.z + rz * out;
+    // Local frame: +z towards the road.
+    const F = new LocalFrame(this.shelters, x, p.y + 0.15, z, Math.atan2(-rx, -rz));
+    const GLASS = col('#9fc3d6');
+    const FRAME = col('#3f5f7a');
+    F.box('solid', -2.2, 0, -0.75, 2.2, 0.08, 0.75, col('#b9b5ab'));
+    for (const sx of [-2.1, 2.1]) F.box('solid', sx - 0.06, 0, -0.7, sx + 0.06, 2.5, -0.58, FRAME);
+    F.box('glass', -2.1, 0.15, -0.7, 2.1, 2.35, -0.64, GLASS);
+    F.box('solid', -2.3, 2.5, -0.85, 2.3, 2.62, 0.8, FRAME);
+    F.box('solid', -1.4, 0.45, -0.55, 1.4, 0.55, -0.2, col('#8a6a48'));
+    // The stop's flag on a pole at the kerb end.
+    F.box('solid', 2.5, 0, 0.45, 2.58, 2.9, 0.53, col('#5d6166'));
+    F.box('lamp', 2.3, 2.35, 0.43, 2.78, 2.85, 0.55, col('#e8352c'));
+    this.busStops.push(new THREE.Vector3(x, p.y, z));
   }
 
   /** Nodes in the largest connected part of the network. */
@@ -530,7 +867,11 @@ export class TrafficSystem {
   private route(from: Spot, to: Spot): { first: number; nodes: number[]; edges: number[]; last: number } | 'direct' | null {
     const E0 = this.edges[from.e];
     const E1 = this.edges[to.e];
-    if (from.e === to.e) return 'direct';
+    if (from.e === to.e) {
+      // Along the same street, unless that's the wrong way for a one-way road or a stop's direction.
+      const need = to.s >= from.s ? 1 : -1;
+      if (!((E0.oneway && need < 0) || (from.dir && from.dir !== need) || (to.dir && to.dir !== need))) return 'direct';
+    }
     const N = this.nodes.length;
     const dist = new Float64Array(N).fill(Infinity);
     const prev = new Int32Array(N).fill(-1);
@@ -565,10 +906,16 @@ export class TrafficSystem {
       }
       return top;
     };
-    dist[E0.a] = from.s / E0.speed;
-    dist[E0.b] = (E0.len - from.s) / E0.speed;
-    push(E0.a, dist[E0.a]);
-    push(E0.b, dist[E0.b]);
+    // Off the start edge towards either end (only forwards on a one-way road or from a stop).
+    const fd = E0.oneway ? 1 : (from.dir ?? 0);
+    if (fd <= 0) {
+      dist[E0.a] = from.s / E0.speed;
+      push(E0.a, dist[E0.a]);
+    }
+    if (fd >= 0) {
+      dist[E0.b] = (E0.len - from.s) / E0.speed;
+      push(E0.b, dist[E0.b]);
+    }
     while (heap.length) {
       const [d, n] = pop();
       if (d > dist[n]) continue;
@@ -581,6 +928,7 @@ export class TrafficSystem {
         const outD = this.dirFrom(ei, n);
         if (-inD[0] * outD[0] - inD[1] * outD[1] < -0.6) continue;
         const e = this.edges[ei];
+        if (e.oneway && e.a !== n) continue;
         const o = e.a === n ? e.b : e.a;
         // Junction turns cost a little (so routes prefer going straight on).
         const nd = d + e.len / e.speed + (this.nodes[n].edges.length >= 3 ? 3 : 0);
@@ -592,8 +940,9 @@ export class TrafficSystem {
         }
       }
     }
-    const ca = dist[E1.a] + to.s / E1.speed;
-    const cb = dist[E1.b] + (E1.len - to.s) / E1.speed;
+    const td = E1.oneway ? 1 : (to.dir ?? 0);
+    const ca = td >= 0 ? dist[E1.a] + to.s / E1.speed : Infinity;
+    const cb = td <= 0 ? dist[E1.b] + (E1.len - to.s) / E1.speed : Infinity;
     if (!Number.isFinite(ca) && !Number.isFinite(cb)) return null;
     const last = ca <= cb ? E1.a : E1.b;
     const nodes: number[] = [];
@@ -647,21 +996,28 @@ export class TrafficSystem {
       d0 = r.first === E0.b ? 1 : -1;
       d1 = r.last === E1.a ? 1 : -1;
     }
-    // ---- out of the lot onto the lane
-    const sJoin = this.clampS(E0, from.s + d0 * 4, d0);
-    const faceRoad = from.f[0] * from.out[0] + from.f[1] * from.out[1] > 0;
-    add(from.x, from.y, from.z, 3, !faceRoad);
-    add(from.mx, from.y, from.mz, 3, !faceRoad);
-    if (faceRoad) {
-      const J = this.laneAt(E0, sJoin, d0);
-      this.bez(add, from.mx, from.y, from.mz, from.out, J.x, J.y, J.z, [J.dx, J.dz], 4, false);
+    // ---- out of the lot onto the lane (or straight off from a stop in the lane)
+    let sCur: number;
+    if (from.kerb) {
+      const S = this.laneAt(E0, from.s, d0);
+      add(S.x, S.y, S.z, 4);
+      sCur = from.s;
     } else {
-      // Reverse out, swinging the tail the opposite way to travel, then drive off.
-      const sR = this.clampS(E0, from.s - d0 * 3, d0);
-      const R = this.laneAt(E0, sR, d0);
-      this.bez(add, from.mx, from.y, from.mz, from.out, R.x, R.y, R.z, [-R.dx, -R.dz], 2.5, true);
+      const sJoin = this.clampS(E0, from.s + d0 * 4, d0);
+      const faceRoad = from.f[0] * from.out[0] + from.f[1] * from.out[1] > 0;
+      add(from.x, from.y, from.z, 3, !faceRoad);
+      add(from.mx, from.y, from.mz, 3, !faceRoad);
+      if (faceRoad) {
+        const J = this.laneAt(E0, sJoin, d0);
+        this.bez(add, from.mx, from.y, from.mz, from.out, J.x, J.y, J.z, [J.dx, J.dz], 4, false);
+      } else {
+        // Reverse out, swinging the tail the opposite way to travel, then drive off.
+        const sR = this.clampS(E0, from.s - d0 * 3, d0);
+        const R = this.laneAt(E0, sR, d0);
+        this.bez(add, from.mx, from.y, from.mz, from.out, R.x, R.y, R.z, [-R.dx, -R.dz], 2.5, true);
+      }
+      sCur = faceRoad ? sJoin : this.clampS(E0, from.s - d0 * 3, d0);
     }
-    let sCur = faceRoad ? sJoin : this.clampS(E0, from.s - d0 * 3, d0);
     // ---- along the lanes
     const laneRun = (e: GEdge, s0: number, s1: number, dir: number) => {
       const steps = Math.max(1, Math.ceil(Math.abs(s1 - s0) / 4));
@@ -708,9 +1064,15 @@ export class TrafficSystem {
         sCur = sStart;
       }
     }
-    // ---- into the destination
+    // ---- into the destination (or along to a stop in the lane)
     const faceIn = to.f[0] * to.out[0] + to.f[1] * to.out[1] < 0;
-    if (faceIn) {
+    if (to.kerb) {
+      if ((to.s - sCur) * d1 > 0) laneRun(E1, sCur, to.s, d1);
+      else {
+        const K = this.laneAt(E1, to.s, d1);
+        add(K.x, K.y, K.z, 3);
+      }
+    } else if (faceIn) {
       const sL = this.clampS(E1, to.s - d1 * 6, d1);
       if ((sL - sCur) * d1 > 0) laneRun(E1, sCur, sL, d1);
       const L1 = this.laneAt(E1, sL, d1);
@@ -730,7 +1092,7 @@ export class TrafficSystem {
     const dense = this.densify(pts, 1.5);
     const cum = [0];
     for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z));
-    return { pts: dense, cum, events };
+    return { pts: dense, cum, events, kerbStart: !!from.kerb };
   }
 
   private trimOn(e: GEdge, n: number): number {
@@ -801,7 +1163,7 @@ export class TrafficSystem {
         }
       }
       if (onRoad) continue;
-      this.loops.push({ pts, cum, len, y: p.top + 0.01, cross: pts.map(() => null) });
+      this.loops.push({ pts, cum, len, y: p.top + 0.01, cross: pts.map(() => null), doors: [] });
       // People per loop by district.
       const n = Math.round((len / 140) * (density[p.district ?? 'midres'] ?? 0.8) + this.rand() * 0.6);
       for (let k = 0; k < n && this.peds.length < 1400; k++) this.peds.push(this.newPed(this.loops.length - 1));
@@ -840,11 +1202,115 @@ export class TrafficSystem {
     }
   }
 
+  /**
+   * Doors people go in and out of: the front doors of shops, offices, flats and houses facing a walk (the
+   * ground-floor wall nearest the street), and the station entrances. Each is tied to the walk in front.
+   */
+  private buildDoors(layout: CityLayout, chunks: CityChunks, map: TerrainMap, metros: { x: number; y: number; z: number }[]): void {
+    // Walk segments by grid cell, for the nearest walk to a point.
+    const cell = new Map<number, { l: number; k: number }[]>();
+    this.loops.forEach((L, l) => {
+      for (let k = 0; k < L.pts.length; k++) {
+        const a = L.pts[k];
+        const b = L.pts[(k + 1) % L.pts.length];
+        const x0 = Math.floor(Math.min(a[0], b[0]) / GRID);
+        const x1 = Math.floor(Math.max(a[0], b[0]) / GRID);
+        const z0 = Math.floor(Math.min(a[1], b[1]) / GRID);
+        const z1 = Math.floor(Math.max(a[1], b[1]) / GRID);
+        for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+          const key = cx * 100003 + cz;
+          const list = cell.get(key);
+          if (list) list.push({ l, k });
+          else cell.set(key, [{ l, k }]);
+        }
+      }
+    });
+    const nearestWalk = (x: number, z: number, maxD: number): { l: number; s: number; d: number; x: number; z: number } | null => {
+      let best: { l: number; s: number; d: number; x: number; z: number } | null = null;
+      const r = Math.ceil(maxD / GRID);
+      const cx0 = Math.floor(x / GRID);
+      const cz0 = Math.floor(z / GRID);
+      for (let cx = cx0 - r; cx <= cx0 + r; cx++) for (let cz = cz0 - r; cz <= cz0 + r; cz++) {
+        for (const { l, k } of cell.get(cx * 100003 + cz) ?? []) {
+          const L = this.loops[l];
+          const a = L.pts[k];
+          const b = L.pts[(k + 1) % L.pts.length];
+          const dx = b[0] - a[0];
+          const dz = b[1] - a[1];
+          const len = Math.hypot(dx, dz) || 1;
+          const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (len * len)));
+          const px = a[0] + dx * t;
+          const pz = a[1] + dz * t;
+          const d = Math.hypot(x - px, z - pz);
+          if (d < maxD && (!best || d < best.d)) best = { l, s: L.cum[k] + len * t, d, x: px, z: pz };
+        }
+      }
+      return best;
+    };
+    /** The way from the walk to the door crosses no street. */
+    const offRoad = (ax: number, az: number, bx: number, bz: number) => {
+      for (let f = 0.2; f < 0.95; f += 0.25) {
+        const ne = this.nearestEdge(ax + (bx - ax) * f, az + (bz - az) * f, 20);
+        if (ne && ne.d < this.edges[ne.e].hw + 0.6) return false;
+      }
+      return true;
+    };
+    const v = new THREE.Vector3();
+    const KINDS = new Set(['house', 'row', 'retail', 'civic', 'hotel', 'worship', 'midrise', 'apartment', 'tower']);
+    const ENSURED = new Set(['house', 'row', 'retail', 'civic', 'hotel', 'worship']);
+    const perLoop = new Map<number, number>();
+    layout.lots.forEach((lot, li) => {
+      if (lot.site < 0 || !KINDS.has(lot.plan.kind)) return;
+      const w = lot.plan.w;
+      const f = v.set(w / 2, 0, -0.5).applyMatrix4(lot.matrix);
+      const walk = nearestWalk(f.x, f.z, 7);
+      if (!walk) return;
+      const L = this.loops[walk.l];
+      const cap = Math.max(1, Math.floor(L.len / 35));
+      if ((perLoop.get(walk.l) ?? 0) >= cap) return;
+      // Busy streets: most shops and flats; quiet ones: the odd house.
+      const want = ENSURED.has(lot.plan.kind) ? (lot.plan.kind === 'house' ? 0.35 : 0.8) : 0.5;
+      if (this.rand() > want) return;
+      const model: HouseModel = chunks.ensureModel(li);
+      // The ground-floor block nearest the street, round the middle of the frontage.
+      let door: { x: number; z: number } | null = null;
+      for (const ms of model.masses) {
+        if (ms.baseY > 1 || ms.rect.x1 - ms.rect.x0 < 2.4) continue;
+        if (door && ms.rect.z0 >= door.z) continue;
+        const x = Math.max(ms.rect.x0 + 1, Math.min(ms.rect.x1 - 1, w / 2));
+        door = { x, z: ms.rect.z0 };
+      }
+      if (!door || door.z > 14) return;
+      const d = v.set(door.x, 0, door.z - 0.25).applyMatrix4(lot.matrix).clone();
+      const at = nearestWalk(d.x, d.z, door.z + 8);
+      if (!at || at.l !== walk.l || !offRoad(at.x, at.z, d.x, d.z)) return;
+      L.doors.push({ s: at.s, x: d.x, y: lot.matrix.elements[13] + 0.05, z: d.z, station: false });
+      perLoop.set(walk.l, (perLoop.get(walk.l) ?? 0) + 1);
+    });
+    // Stations: from the nearest walk within 40 m.
+    const rw = layout.railway;
+    if (rw) {
+      for (const st of rw.stations) {
+        for (const d of stationDoors(rw, st, map)) {
+          const at = nearestWalk(d.x + d.out[0] * 2, d.z + d.out[1] * 2, 40);
+          if (!at || !offRoad(at.x, at.z, d.x, d.z)) continue;
+          this.loops[at.l].doors.push({ s: at.s, x: d.x, y: d.y + 0.05, z: d.z, station: true });
+        }
+      }
+    }
+    // Metro entrances on the sidewalk itself.
+    for (const m of metros) {
+      const at = nearestWalk(m.x, m.z, 6);
+      if (at) this.loops[at.l].doors.push({ s: at.s, x: m.x, y: m.y + 0.05, z: m.z, station: true });
+    }
+    for (const L of this.loops) L.doors.sort((a, b) => a.s - b.s);
+  }
+
   private newPed(loop: number): Ped {
     const L = this.loops[loop];
     const s = this.rand() * L.len;
     return {
-      loop, s, dir: this.rand() < 0.5 ? 1 : -1, speed: 1.1 + this.rand() * 0.5, slot: this.peds.length, state: 'walk', timer: 0,
+      loop, s, dir: this.rand() < 0.5 ? 1 : -1, speed: 1.1 + this.rand() * 0.5, slot: this.peds.length, state: 'walk', lastDoor: -1, timer: 0,
       ax: 0, az: 0, ay: 0, bx: 0, bz: 0, by: 0, t: 0, toLoop: -1, toK: -1, lastK: -1, x: 0, y: L.y, z: 0, hx: 1, hz: 0, phase: this.rand() * 6, moving: true, yieldT: 0, seg: 1, shown: true,
     };
   }
@@ -895,6 +1361,7 @@ export class TrafficSystem {
       for (const c of this.cars) if (c.type === type) for (const t of tinted) t.setColorAt(c.slot, c.color);
       this.carMeshes[type] = { type, parts, tinted };
     }
+    this.root.add(this.shelters.build(mats.materials));
     const wg = geoms((_b, L) => toyWheel(L, 0.001, 0, 0, 1, 0.75)).get('solid')!;
     this.wheelMesh = inst(wg, this.plastic, this.cars.length * 4, false);
 
@@ -938,24 +1405,24 @@ export class TrafficSystem {
     dt = Math.min(dt, 0.1);
     this.time += dt;
     for (const c of this.cars) if (c.state === 'drive' && c.stuckT > 120 && (!camera || Math.hypot(camera.x - c.x, camera.z - c.z) > 350)) this.unjam(c);
-    // Spatial grid of everyone (cell 16 m).
+    // Spatial grid of everyone.
     this.grid.clear();
     const put = (a: Car | Ped) => {
-      const k = Math.floor(a.x / 16) * 100003 + Math.floor(a.z / 16);
+      const k = Math.floor(a.x / GRID) * 100003 + Math.floor(a.z / GRID);
       const l = this.grid.get(k);
       if (l) l.push(a);
       else this.grid.set(k, [a]);
     };
-    for (const c of this.cars) put(c);
-    for (const p of this.peds) put(p);
+    for (const c of this.cars) if (!offMap(c)) put(c);
+    for (const p of this.peds) if (p.state !== 'inside') put(p);
     for (const c of this.cars) this.stepCar(c, dt);
     for (const p of this.peds) this.stepPed(p, dt);
     this.writeInstances(camera);
   }
 
   private near(x: number, z: number, r: number, fn: (a: Car | Ped) => void): void {
-    for (let cx = Math.floor((x - r) / 16); cx <= Math.floor((x + r) / 16); cx++) {
-      for (let cz = Math.floor((z - r) / 16); cz <= Math.floor((z + r) / 16); cz++) {
+    for (let cx = Math.floor((x - r) / GRID); cx <= Math.floor((x + r) / GRID); cx++) {
+      for (let cz = Math.floor((z - r) / GRID); cz <= Math.floor((z + r) / GRID); cz++) {
         const l = this.grid.get(cx * 100003 + cz);
         if (l) for (const a of l) fn(a);
       }
@@ -971,18 +1438,24 @@ export class TrafficSystem {
     const P = c.path!;
     let hit = Infinity;
     const others: (Car | Ped)[] = [];
-    this.near(c.x, c.z, look + 8, (o) => {
+    // Everything along the next `look` metres of path is within look / 2 of its middle point.
+    let mi = c.i;
+    const midS = Math.min(from + look / 2, P.cum[P.cum.length - 1]);
+    while (mi + 1 < P.pts.length && P.cum[mi] < midS) mi++;
+    const M = P.pts[mi];
+    const reachR = Math.max(look / 2, Math.hypot(M.x - c.x, M.z - c.z)) + 8;
+    this.near(M.x, M.z, reachR, (o) => {
       if (o === c) return;
       // People on the sidewalk who are letting this car past don't count.
       if (!('home' in o) && (o as Ped).state === 'walk' && (o as Ped).yieldT > 1.5) return;
-      if (Math.abs(o.x - c.x) + Math.abs(o.z - c.z) < look + 12) others.push(o);
+      if (Math.abs(o.x - M.x) + Math.abs(o.z - M.z) < reachR * 1.42) others.push(o);
     });
     if (!others.length) return hit;
     let i = c.i;
     while (i + 1 < P.pts.length && P.cum[i] < from) i++;
     const i0 = i;
     const hl = c.halfLen + 0.25;
-    const hw = CAR_HALF_W + 0.2;
+    const hw = halfW(c) + 0.2;
     for (; i < P.pts.length && P.cum[i] - from < look && others.length; i++) {
       const p = P.pts[i];
       const q = P.pts[Math.min(P.pts.length - 1, i + 1)];
@@ -996,14 +1469,15 @@ export class TrafficSystem {
         const o = others[k];
         const dx = o.x - p.x;
         const dz = o.z - p.z;
-        if (Math.abs(dx) > 7 || Math.abs(dz) > 7) continue;
+        // (Close enough to touch: this car's half length plus the longest other's, a bus's 5.6 m.)
+        if (Math.abs(dx) > hl + 6.5 || Math.abs(dz) > hl + 6.5) continue;
         let touch: boolean;
         if ('home' in o) {
           const oc = o as Car;
-          touch = obbOverlap(dx, dz, tx, tz, hl, hw, oc.hx, oc.hz, oc.halfLen + 0.1, CAR_HALF_W + 0.05);
+          touch = obbOverlap(dx, dz, tx, tz, hl, hw, oc.hx, oc.hz, oc.halfLen + 0.1, halfW(oc) + 0.05);
         } else {
           const r = (o as Ped).state === 'walk' ? 0.25 : 0.75;
-          touch = Math.abs(dx * tx + dz * tz) < c.halfLen + r && Math.abs(-dx * tz + dz * tx) < CAR_HALF_W + r;
+          touch = Math.abs(dx * tx + dz * tz) < c.halfLen + r && Math.abs(-dx * tz + dz * tx) < halfW(c) + r;
         }
         if (touch) {
           // How far the car can go: to the last sample that was still clear (none: it's touching now).
@@ -1020,14 +1494,19 @@ export class TrafficSystem {
     if (c.state !== 'drive') {
       c.timer -= dt;
       if (c.timer > 0) return;
+      // Visitors come onto the map only into a clear lane.
+      if (offMap(c) && !this.entryClear(c)) {
+        c.timer = 1 + this.rand() * 2;
+        return;
+      }
       this.startTrip(c);
       return;
     }
     const P = c.path!;
     const end = P.cum[P.cum.length - 1];
     // Speed limit ahead (curves, reversing), the stop at the end of the trip.
-    const look = Math.min(70, 8 + (c.v * c.v) / 6 + 6);
-    let vmax = 14;
+    const look = Math.min(110, 8 + (c.v * c.v) / 6 + 6);
+    let vmax = 28;
     for (let i = c.i; i < P.pts.length && P.cum[i] - c.s < look; i++) {
       const lim = P.pts[i].rev ? 2.2 : P.pts[i].v;
       const d = Math.max(0, P.cum[i] - c.s);
@@ -1048,7 +1527,7 @@ export class TrafficSystem {
       c.waitNode = !granted && ev.s0 - c.s < 30 ? ev.node : -1;
     } else c.waitNode = -1;
     // Pulling out of a lot: wait for a gap in the traffic.
-    if (c.s < 1 && c.v < 0.1 && !this.gapToJoin(c)) stopAt = 0;
+    if (!P.kerbStart && c.s < 1 && c.v < 0.1 && !this.gapToJoin(c)) stopAt = 0;
     const vStop = Math.sqrt(2 * 4.5 * Math.max(0, stopAt));
     const want = Math.min(vmax, vStop);
     c.v = want < c.v ? Math.max(want, c.v - 7 * dt) : Math.min(want, c.v + 2.2 * dt);
@@ -1094,6 +1573,9 @@ export class TrafficSystem {
     const chain: JEvent[] = [P.events[k]];
     while (P.events[k + 1] && P.events[k + 1].s0 - P.events[k].s1 < c.halfLen * 2 + 4) chain.push(P.events[++k]);
     for (let j = 0; j < chain.length; j++) if (!this.canEnter(c, chain[j], j === 0)) return false;
+    // Junctions claimed together: nobody may be standing on the street between them (a car that came in
+    // from a side road and is waiting at the next one would be stuck behind this one, and it behind that).
+    if (chain.length > 1 && this.clearAhead(c, Math.max(c.s + 0.3, chain[0].s0), chain[chain.length - 1].s1 - Math.max(c.s + 0.3, chain[0].s0)) < Infinity) return false;
     // Room on the far side of the last one.
     if (this.clearAhead(c, chain[chain.length - 1].s1, c.halfLen * 2 + 3) < Infinity) return false;
     for (const ev of chain) this.nodes[ev.node].holders.push({ c, e: ev });
@@ -1116,6 +1598,8 @@ export class TrafficSystem {
       // Same lane in, same way out: just follow.
       const sameIn = Math.hypot(oe.curve[0][0] - ev.curve[0][0], oe.curve[0][1] - ev.curve[0][1]) < 1.5;
       const sameOut = Math.hypot(oe.curve[oe.curve.length - 1][0] - ev.curve[ev.curve.length - 1][0], oe.curve[oe.curve.length - 1][1] - ev.curve[ev.curve.length - 1][1]) < 1.5;
+      // The motorway's long merge and exit boxes: cars in the same lane follow each other through.
+      if (sameIn && sameOut && N.r >= 15) continue;
       // One car at a time in the box per exit lane (so the queue on the far side can't back up into it).
       if (sameOut && h.c.s < oe.s1 + h.c.halfLen + 1) return false;
       if (sameIn && sameOut) continue;
@@ -1131,7 +1615,7 @@ export class TrafficSystem {
       for (const p of ev.curve) {
         const dx = p[0] - oc.x;
         const dz = p[1] - oc.z;
-        if (Math.abs(dx * oc.hx + dz * oc.hz) < oc.halfLen + 0.6 && Math.abs(-dx * oc.hz + dz * oc.hx) < CAR_HALF_W * 2 + 0.3) {
+        if (Math.abs(dx * oc.hx + dz * oc.hz) < oc.halfLen + 0.6 && Math.abs(-dx * oc.hz + dz * oc.hx) < halfW(oc) * 2 + 0.3) {
           blocked = true;
           return;
         }
@@ -1154,6 +1638,13 @@ export class TrafficSystem {
     c.goingHome = true;
     c.waitNode = -1;
     this.arrive(c);
+  }
+
+  /** Coming onto the map: nobody within 40 m of the way in (traffic there is fast). */
+  private entryClear(c: Car): boolean {
+    // (The whole list, not the grid: another visitor may have set off this very update.)
+    for (const o of this.cars) if (o !== c && !offMap(o) && Math.abs(o.x - c.x) + Math.abs(o.z - c.z) < 56 && Math.hypot(o.x - c.x, o.z - c.z) < 40) return false;
+    return true;
   }
 
   /** Is the lane clear enough to pull out of a lot? */
@@ -1179,48 +1670,86 @@ export class TrafficSystem {
     return ok;
   }
 
+  /** A free stall 250 m - 3 km from (x, z), or -1. */
+  private pickStall(x: number, z: number): number {
+    const cands = this.stalls.map((s, i) => ({ s, i })).filter(({ s }) => !s.used);
+    for (let tries = 0; tries < 12 && cands.length; tries++) {
+      const { s, i } = cands[Math.floor(this.rand() * cands.length)];
+      const d = Math.hypot(s.spot.x - x, s.spot.z - z);
+      if (d > 250 && d < 3000) return i;
+    }
+    return -1;
+  }
+
   private startTrip(c: Car): void {
     let from: Spot;
     let to: Spot;
-    if (c.state === 'home') {
-      // Pick a free stall somewhere 300 m - 3 km away.
-      const cands = this.stalls.map((s, i) => ({ s, i })).filter(({ s }) => !s.used);
-      let pick = -1;
-      for (let tries = 0; tries < 12 && cands.length; tries++) {
-        const { s, i } = cands[Math.floor(this.rand() * cands.length)];
-        const d = Math.hypot(s.spot.x - c.home.x, s.spot.z - c.home.z);
-        if (d > 250 && d < 3000) {
-          pick = i;
+    let goingHome = false;
+    let stall = -1;
+    if (c.role === 'bus') {
+      const n = c.stops.length;
+      from = c.state === 'home' ? c.home : c.stops[c.stopIdx % n];
+      if (c.state === 'home') c.stopIdx = 0;
+      to = c.stops[(c.stopIdx + 1) % n];
+    } else if (c.state === 'home') {
+      from = c.home;
+      if (c.role === 'truck') {
+        // A shop 300 m - 3 km away.
+        let pick: Spot | null = null;
+        for (let tries = 0; tries < 10 && this.shops.length && !pick; tries++) {
+          const s = this.shops[Math.floor(this.rand() * this.shops.length)];
+          const d = Math.hypot(s.x - c.home.x, s.z - c.home.z);
+          if (d > 300 && d < 3000) pick = s;
+        }
+        if (!pick) {
+          c.timer = 30;
+          return;
+        }
+        to = pick;
+      } else if (c.role === 'visitor' && this.rand() < 0.55) {
+        // Through traffic: straight on to the other end of the motorway (or round the cloverleaf).
+        to = this.sinks[Math.floor(this.rand() * this.sinks.length)];
+        goingHome = true;
+      } else {
+        stall = this.pickStall(c.home.x, c.home.z);
+        if (stall < 0) {
+          c.timer = 20 + this.rand() * 40;
+          return;
+        }
+        to = this.stalls[stall].spot;
+      }
+    } else {
+      from = c.dest!;
+      to = c.role === 'visitor' ? this.sinks[Math.floor(this.rand() * this.sinks.length)] : c.home;
+      goingHome = true;
+    }
+    let path = this.tripPath(from, to);
+    // Visitors leave by whichever end they can reach.
+    if (!path && c.role === 'visitor' && goingHome) {
+      for (const sk of this.sinks) {
+        if (sk === to) continue;
+        path = this.tripPath(from, sk);
+        if (path) {
+          to = sk;
           break;
         }
       }
-      if (pick < 0) {
-        c.timer = 20 + this.rand() * 40;
-        return;
-      }
-      from = c.home;
-      to = this.stalls[pick].spot;
-      const path = this.tripPath(from, to);
-      if (!path) {
-        c.timer = 40;
-        return;
-      }
-      this.stalls[pick].used = true;
-      c.stall = pick;
-      c.dest = to;
-      c.goingHome = false;
-      c.path = path;
-    } else {
-      from = c.dest!;
-      to = c.home;
-      const path = this.tripPath(from, to);
-      if (!path) {
-        c.timer = 30;
-        return;
-      }
-      c.goingHome = true;
-      c.path = path;
     }
+    if (!path) {
+      c.timer = c.role === 'bus' ? 4 : 30;
+      if (c.role === 'bus') c.stopIdx++; // try the next stop on
+      return;
+    }
+    if (stall >= 0) {
+      this.stalls[stall].used = true;
+      c.stall = stall;
+    }
+    if (c.role === 'bus') {
+      c.stopIdx++;
+      c.dest = to;
+    } else if (!goingHome) c.dest = to;
+    c.goingHome = goingHome;
+    c.path = path;
     c.state = 'drive';
     c.s = 0;
     c.i = 0;
@@ -1236,6 +1765,12 @@ export class TrafficSystem {
     if (c.goingHome) {
       c.state = 'home';
       c.timer = 20 + this.rand() * 70;
+      if (c.role === 'visitor') {
+        // Off the map: back in later at either end.
+        c.home = this.sources[Math.floor(this.rand() * this.sources.length)];
+        c.timer = 4 + this.rand() * 40;
+      } else if (c.role === 'truck') c.timer = 10 + this.rand() * 40;
+      else if (c.role === 'bus') c.timer = 3;
       if (c.stall >= 0) this.stalls[c.stall].used = false;
       c.stall = -1;
       c.dest = null;
@@ -1246,7 +1781,7 @@ export class TrafficSystem {
       c.hz = c.home.f[1];
     } else {
       c.state = 'away';
-      c.timer = 20 + this.rand() * 60;
+      c.timer = c.role === 'bus' ? 7 + this.rand() * 7 : c.role === 'truck' ? 14 + this.rand() * 12 : 20 + this.rand() * 60;
       const d = c.dest!;
       c.x = d.x;
       c.z = d.z;
@@ -1267,6 +1802,23 @@ export class TrafficSystem {
       hx = at.tx * p.dir;
       hz = at.tz * p.dir;
       v = p.speed;
+      // Passing a door: sometimes go in (always into a station).
+      for (let di = 0; di < L.doors.length; di++) {
+        const D = L.doors[di];
+        if (di === p.lastDoor || Math.abs(D.s - p.s) > 0.6) continue;
+        p.lastDoor = di;
+        if (this.rand() < (D.station ? 0.6 : 0.12)) {
+          p.state = 'enter';
+          p.ax = p.x;
+          p.az = p.z;
+          p.ay = L.y;
+          p.bx = D.x;
+          p.bz = D.z;
+          p.by = D.y;
+          p.t = 0;
+        }
+        break;
+      }
       // At a corner with a crossing: sometimes cross to the next block.
       const k = p.dir > 0 ? at.k : (at.k + 1) % L.pts.length;
       if (k !== p.lastK) {
@@ -1289,6 +1841,17 @@ export class TrafficSystem {
           }
         }
       }
+    } else if (p.state === 'inside') {
+      p.timer -= dt;
+      if (p.timer <= 0) {
+        // Back out to the walk, and off either way.
+        [p.ax, p.bx] = [p.bx, p.ax];
+        [p.az, p.bz] = [p.bz, p.az];
+        [p.ay, p.by] = [p.by, p.ay];
+        p.t = 0;
+        p.state = 'leave';
+        p.dir = this.rand() < 0.5 ? 1 : -1;
+      }
     } else if (p.state === 'wait') {
       // Wait at the kerb for a gap.
       hx = p.bx - p.ax;
@@ -1307,7 +1870,7 @@ export class TrafficSystem {
       const l = Math.hypot(hx, hz) || 1;
       hx /= l;
       hz /= l;
-      v = p.speed * 1.15;
+      v = p.state === 'cross' ? p.speed * 1.15 : p.speed * 0.9;
     }
     // Stop for cars and people just ahead.
     if (v > 0) {
@@ -1329,7 +1892,7 @@ export class TrafficSystem {
           const nz = p.z + hz * 0.7 - car.z;
           const along = Math.abs(nx * car.hx + nz * car.hz);
           const side = Math.abs(nx * car.hz - nz * car.hx);
-          if ((along < car.halfLen + 0.35 && side < 1.35) || (car.v > 0.3 && ahead > -0.5 && ahead < 3.5 && lat < 2.0)) blocked = byCar = true;
+          if ((along < car.halfLen + 0.35 && side < halfW(car) + 0.3) || (car.v > 0.3 && ahead > -0.5 && ahead < 3.5 && lat < 2.0)) blocked = byCar = true;
         } else if (ahead > 0 && ahead < 1.0 && lat < 0.55) blocked = true;
       });
       p.yieldT = blocked && byCar ? p.yieldT + dt : 0;
@@ -1354,6 +1917,20 @@ export class TrafficSystem {
       p.x = at.x - hz * 0.4;
       p.z = at.z + hx * 0.4;
       p.y = L.y;
+    } else if (p.state === 'enter' || p.state === 'leave') {
+      const len = Math.hypot(p.bx - p.ax, p.bz - p.az) || 1;
+      p.t = Math.min(1, p.t + (v * dt) / len);
+      p.x = p.ax + (p.bx - p.ax) * p.t;
+      p.z = p.az + (p.bz - p.az) * p.t;
+      p.y = p.ay + (p.by - p.ay) * p.t;
+      if (p.t >= 1) {
+        if (p.state === 'enter') {
+          p.state = 'inside';
+          p.timer = 6 + this.rand() * 50;
+        } else p.state = 'walk';
+      }
+    } else if (p.state === 'inside') {
+      // (out of sight, at the door)
     } else if (p.state === 'cross') {
       const len = Math.hypot(p.bx - p.ax, p.bz - p.az) || 1;
       p.t = Math.min(1, p.t + (v * dt) / len);
@@ -1414,6 +1991,13 @@ export class TrafficSystem {
       carsDirty = true;
       let w = ci * 4;
       const mesh = this.carMeshes[c.type];
+      if (offMap(c)) {
+        const zero = this.tm.zero;
+        for (const im of mesh.parts) im.setMatrixAt(c.slot, zero);
+        for (const im of mesh.tinted) im.setMatrixAt(c.slot, zero);
+        for (let k = 0; k < TOY_CARS[c.type].axles.length * 2; k++) this.wheelMesh!.setMatrixAt(w++, zero);
+        continue;
+      }
       const bob = c.state === 'drive' && c.v > 0.5 ? Math.sin(this.time * 9 + c.slot) * 0.025 : 0;
       e.set(0, Math.atan2(-c.hx, -c.hz), 0);
       q.setFromEuler(e);
@@ -1446,7 +2030,7 @@ export class TrafficSystem {
       const zero = this.tm.zero;
       this.peds.forEach((p, i) => {
         // Only people near the camera are posed (far away they'd be specks); the rest are hidden.
-        if (camera && Math.abs(camera.x - p.x) + Math.abs(camera.z - p.z) > 700) {
+        if (p.state === 'inside' || (camera && Math.abs(camera.x - p.x) + Math.abs(camera.z - p.z) > 700)) {
           if (!p.shown) return;
           p.shown = false;
           for (const k of ['torso', 'head', 'hair']) P[k].setMatrixAt(i, zero);

@@ -10,6 +10,7 @@
  */
 import { massTop, type Mass, type Rect, type WindowStyle } from '../../spec';
 import { Site, jitter } from './site';
+import * as DM from '../../../core/dmath';
 
 const PLAY_COLORS = ['#e74c3c', '#f1c40f', '#2e86de', '#27ae60', '#e67e22', '#8e44ad'];
 
@@ -59,7 +60,7 @@ function sportsGround(s: Site, cx: number, z0: number, lights: boolean): void {
   s.reserved.push({ x0: cx - 12.5, x1: cx + 12.5, z0: z0 - 5, z1: z0 });
   if (!lights) return;
   for (const [x, z] of [[cx - 47, z0 + 2], [cx + 47, z0 + 2], [cx - 47, z0 + 56], [cx + 47, z0 + 56]]) {
-    s.props.push({ kind: 'floodlight', x, y: 0.05, z, rot: Math.atan2(-(cx - x), -(z0 + 29 - z)), color: '#9aa0a6', h: 18 });
+    s.props.push({ kind: 'floodlight', x, y: 0.05, z, rot: DM.atan2(-(cx - x), -(z0 + 29 - z)), color: '#9aa0a6', h: 18 });
   }
   s.height = Math.max(s.height ?? 0, 22);
 }

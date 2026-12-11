@@ -8,10 +8,12 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, SHAPES, col } from './MeshBuilder';
+import { isToy, paint } from '../../render/visualStyle';
 
 const X = new THREE.Vector3(1, 0, 0);
 const TYRE = col('#1d1d1f');
 const HUB = col('#f2f2f2');
+const REAL_HUB = col('#8a8f96');
 const GLASS = col('#24313d');
 const BUMPER = col('#3a3d42');
 const HEAD = col('#fff6d6');
@@ -37,7 +39,13 @@ export const TOY_CARS: ToyCarDims[] = [
   { hw: 1.0, zf: -2.3, zr: 2.3, axles: [-1.45, 1.45], wr: 0.46 }, // van
   { hw: 1.02, zf: -2.35, zr: 2.35, axles: [-1.45, 1.5], wr: 0.5 }, // pickup
   { hw: 0.98, zf: -2.15, zr: 2.15, axles: [-1.35, 1.35], wr: 0.44 }, // taxi
+  { hw: 1.25, zf: -5.6, zr: 5.6, axles: [-3.7, 3.5], wr: 0.56 }, // city bus (moving traffic only)
+  { hw: 1.2, zf: -3.7, zr: 3.7, axles: [-2.45, 2.3], wr: 0.52 }, // box delivery truck (moving traffic only)
 ];
+
+/** Toy types used only by the moving traffic. */
+export const TOY_BUS = 6;
+export const TOY_TRUCK = 7;
 
 /** Map the older ten car types (and the prop's colour) onto the toy types. */
 export function toyTypeOf(oldType: number, color: string): number {
@@ -49,11 +57,14 @@ export function toyTypeOf(oldType: number, color: string): number {
 export function toyWheel(L: LocalFrame, x: number, y: number, z: number, r: number, w = 0.34): void {
   L.shape('solid', SHAPES.cyl, x, y, z, r, w, r, TYRE, X);
   const s = Math.sign(x) || 1;
-  L.shape('solid', SHAPES.cylLow, x + s * (w / 2 + 0.01), y, z, r * 0.45, 0.04, r * 0.45, HUB, X);
+  // Realistic style: a smaller grey wheel hub instead of the big white toy one.
+  if (isToy()) L.shape('solid', SHAPES.cylLow, x + s * (w / 2 + 0.01), y, z, r * 0.45, 0.04, r * 0.45, HUB, X);
+  else L.shape('solid', SHAPES.cylLow, x + s * (w / 2 + 0.01), y, z, r * 0.55, 0.03, r * 0.55, REAL_HUB, X);
 }
 
 /** Round studs in a grid on a flat top (x0..x1, z0..z1 at height y). */
 export function toyStuds(L: LocalFrame, x0: number, x1: number, z0: number, z1: number, y: number, c: THREE.Color, pitch = 0.5): void {
+  if (!isToy()) return; // studs are the toy style's
   const nx = Math.max(1, Math.floor((x1 - x0) / pitch));
   const nz = Math.max(1, Math.floor((z1 - z0) / pitch));
   const r = Math.min(pitch * 0.3, 0.16);
@@ -73,7 +84,7 @@ export function toyStuds(L: LocalFrame, x0: number, x1: number, z0: number, z1: 
 export function drawToyCar(L: LocalFrame, type: number, color: THREE.Color, parts: { body?: boolean; trim?: boolean; wheels?: boolean } = { body: true, trim: true, wheels: true }): void {
   const d = TOY_CARS[type] ?? TOY_CARS[0];
   const { hw, zf, zr } = d;
-  const c = color;
+  const c = paint(color);
   const body = parts.body;
   const trim = parts.trim;
   const cabin = (y0: number, y1: number, z0: number, z1: number, inset = 0.12) => {
@@ -85,6 +96,10 @@ export function drawToyCar(L: LocalFrame, type: number, color: THREE.Color, part
     }
     if (trim) L.box('glass', -hw + inset + 0.04, y0, z0 + 0.04, hw - inset - 0.04, y1 - 0.12, z1 - 0.04, GLASS);
   };
+  if (type === TOY_BUS || type === TOY_TRUCK) {
+    drawToyBig(L, type, c, parts);
+    return;
+  }
   switch (type) {
     case 1: // hatchback: short, tall cabin to the tail
       if (body) L.box('solid', -hw, 0.38, zf, hw, 1.05, zr, c);
@@ -127,4 +142,60 @@ export function drawToyCar(L: LocalFrame, type: number, color: THREE.Color, part
     }
   }
   if (parts.wheels) for (const z of d.axles) for (const s of [-1, 1]) toyWheel(L, s * (hw - 0.05), d.wr, z, d.wr);
+}
+
+const CARGO = col('#f4f4f2');
+const DOOR = col('#1d2a35');
+const SIGN = col('#ffb21f');
+
+/** The city bus (body in the route's colour) and the delivery truck (cab in the firm's colour, white box). */
+function drawToyBig(L: LocalFrame, type: number, c: THREE.Color, parts: { body?: boolean; trim?: boolean; wheels?: boolean }): void {
+  const d = TOY_CARS[type];
+  const { hw, zf, zr } = d;
+  const { body, trim } = parts;
+  if (type === TOY_BUS) {
+    if (body) {
+      L.box('solid', -hw, 0.42, zf, hw, 3.05, zr, c);
+      toyStuds(L, -hw + 0.25, hw - 0.25, zf + 0.6, zr - 0.6, 3.05, c, 0.9);
+      // Roof pod (air conditioning).
+      L.box('solid', -0.7, 3.05, -1.2, 0.7, 3.35, 1.6, c);
+    }
+    if (trim) {
+      // Window band down both sides, the windscreen, the rear window.
+      for (const s of [-1, 1]) L.box('glass', s * hw - 0.03, 1.45, zf + 1.3, s * hw + 0.03, 2.6, zr - 0.5, GLASS);
+      L.box('glass', -hw + 0.12, 1.05, zf - 0.03, hw - 0.12, 2.65, zf + 0.03, GLASS);
+      L.box('glass', -hw + 0.2, 1.7, zr - 0.03, hw - 0.2, 2.55, zr + 0.03, GLASS);
+      // Doors on the kerb side (front and middle), the destination board, a white skirt band.
+      for (const z0 of [zf + 0.25, -0.6]) L.box('glass', hw - 0.03, 0.5, z0, hw + 0.04, 2.6, z0 + 1.0, DOOR);
+      L.box('lamp', -hw + 0.25, 2.72, zf - 0.05, hw - 0.25, 2.98, zf + 0.02, SIGN);
+      for (const s of [-1, 1]) L.box('solid', s * hw - 0.035, 0.42, zf + 0.1, s * hw + 0.035, 0.8, zr - 0.1, CARGO);
+    }
+  } else {
+    // Truck: cab in front, the cargo box behind.
+    const cabEnd = zf + 2.0;
+    if (body) {
+      L.box('solid', -hw, 0.5, zf, hw, 1.4, cabEnd, c);
+      L.box('solid', -hw + 0.08, 1.4, zf + 0.15, hw - 0.08, 2.45, cabEnd - 0.1, c);
+      toyStuds(L, -hw + 0.3, hw - 0.3, zf + 0.35, cabEnd - 0.3, 2.45, c, 0.7);
+      // A band of the firm's colour along the box.
+      for (const s of [-1, 1]) L.box('solid', s * (hw + 0.02) - 0.03, 1.5, cabEnd + 0.4, s * (hw + 0.02) + 0.03, 1.85, zr - 0.3, c);
+    }
+    if (trim) {
+      L.box('solid', -hw, 0.62, cabEnd + 0.08, hw, 3.25, zr, CARGO);
+      L.box('solid', -hw, 0.5, cabEnd, hw, 0.62, zr, BUMPER);
+      L.box('glass', -hw + 0.12, 1.5, zf + 0.12, hw - 0.12, 2.35, zf + 0.16, GLASS);
+      for (const s of [-1, 1]) L.box('glass', s * (hw - 0.07) - 0.02, 1.5, zf + 0.5, s * (hw - 0.07) + 0.02, 2.3, cabEnd - 0.35, GLASS);
+      // Roller door at the back.
+      L.box('solid', -hw + 0.15, 0.75, zr, hw - 0.15, 3.1, zr + 0.03, col('#c9ccd1'));
+    }
+  }
+  if (trim) {
+    L.box('solid', -hw - 0.04, 0.34, zf - 0.08, hw + 0.04, 0.62, zf + 0.25, BUMPER);
+    L.box('solid', -hw - 0.04, 0.34, zr - 0.25, hw + 0.04, 0.62, zr + 0.08, BUMPER);
+    for (const s of [-1, 1]) {
+      L.box('lamp', s * (hw - 0.32) - 0.22, 0.72, zf - 0.03, s * (hw - 0.32) + 0.22, 0.92, zf + 0.02, HEAD);
+      L.box('lamp', s * (hw - 0.32) - 0.22, 0.72, zr - 0.02, s * (hw - 0.32) + 0.22, 0.92, zr + 0.05, TAIL);
+    }
+  }
+  if (parts.wheels) for (const z of d.axles) for (const s of [-1, 1]) toyWheel(L, s * (hw - 0.08), d.wr, z, d.wr);
 }
