@@ -205,8 +205,22 @@ interface Ped {
   seg: number;
   /** Currently drawn (people far from the camera are hidden, and only re-hidden once). */
   shown: boolean;
+  /** Jumping out of the player's way: how far to the side of where they'd be, and the hop's height. */
+  ox: number;
+  oz: number;
+  hop: number;
 }
 
+/** The car the player drives, as the traffic sees it (v: forward speed, negative in reverse). */
+export interface PlayerCar {
+  x: number;
+  y: number;
+  z: number;
+  hx: number;
+  hz: number;
+  v: number;
+  type: number;
+}
 
 /** Spatial grid cell (m) for finding who is near. */
 const GRID = 32;
@@ -222,6 +236,7 @@ export class TrafficSystem {
   private signals: Signal[] = [];
   private cars: Car[] = [];
   private peds: Ped[] = [];
+  private player: Car | null = null;
   private loops: Loop[] = [];
   private stalls: { spot: Spot; used: boolean }[] = [];
   private time = 0;
@@ -274,6 +289,71 @@ export class TrafficSystem {
     return Object.assign(b, { active: () => ('home' in b ? (b as Car).state === 'drive' || (b as Car).role === 'bus' : true) });
   }
 
+  /** The player's car joins the traffic (null: leaves it): others brake for it, people get out of its way. */
+  setPlayer(p: PlayerCar | null): void {
+    if (!p) {
+      this.player = null;
+      return;
+    }
+    if (!this.player) {
+      const here: Spot = { x: p.x, y: p.y, z: p.z, f: [p.hx, p.hz], mx: p.x, mz: p.z, out: [p.hx, p.hz], e: -1, s: 0 };
+      this.player = {
+        role: 'car', stops: [], stopIdx: 0, type: p.type, slot: -1, color: new THREE.Color(), home: here, dest: null, stall: -1, state: 'drive', goingHome: false,
+        timer: 0, path: null, s: 1e3, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0, drawn: false, x: 0, y: 0, z: 0, hx: 0, hz: 1, wheel: 0, halfLen: 0, waitNode: -1,
+      };
+    }
+    const c = this.player;
+    const d = TOY_CARS[p.type];
+    // (The others see where it's heading, which is backwards in reverse.)
+    const way = p.v < -0.3 ? -1 : 1;
+    Object.assign(c, { x: p.x, y: p.y, z: p.z, hx: p.hx * way, hz: p.hz * way, v: Math.abs(p.v), type: p.type, halfLen: (d.zr - d.zf) / 2 });
+  }
+
+  /** Every vehicle within about r of (x, z) but the player's; `hit` stops one the player ran into. */
+  vehiclesNear(x: number, z: number, r: number, fn: (c: PlayerCar, hit: () => void) => void): void {
+    this.near(x, z, r, (o) => {
+      if (!('home' in o) || o === this.player) return;
+      const c = o as Car;
+      fn(c, () => (c.v = 0));
+    });
+  }
+
+  /**
+   * The lane nearest (x, z) to put a car down in, on the side of the road that goes roughly (dx, dz), with no
+   * other car standing there. `streets`: town streets only (no highways, bridge or motorway).
+   */
+  laneNear(x: number, z: number, dx: number, dz: number, streets: boolean): { x: number; y: number; z: number; dx: number; dz: number } | null {
+    const found: { e: GEdge; s: number; d: number }[] = [];
+    for (const e of this.edges) {
+      if (streets && !e.access) continue;
+      let best = Infinity;
+      let s = 0;
+      for (let k = 0; k + 1 < e.pts.length; k++) {
+        const p = e.pts[k];
+        const ux = e.pts[k + 1].x - p.x;
+        const uz = e.pts[k + 1].z - p.z;
+        const t = Math.max(0, Math.min(1, ((x - p.x) * ux + (z - p.z) * uz) / (ux * ux + uz * uz || 1)));
+        const d = Math.hypot(x - p.x - ux * t, z - p.z - uz * t);
+        if (d < best) {
+          best = d;
+          s = e.cum[k] + Math.hypot(ux, uz) * t;
+        }
+      }
+      if (e.len > 24) found.push({ e, s, d: best });
+    }
+    found.sort((a, b) => a.d - b.d);
+    for (const { e, s } of found.slice(0, 12)) {
+      const m = this.edgeAt(e, s);
+      const dir = e.oneway || m.tx * dx + m.tz * dz >= 0 ? 1 : -1;
+      const end = Math.min(e.len / 2 - 1, 12);
+      for (const off of [0, 9, -9, 18, -18, 30, -30]) {
+        const l = this.laneAt(e, Math.max(end, Math.min(e.len - end, s + off)), dir);
+        if (!this.cars.some((c) => !offMap(c) && Math.hypot(c.x - l.x, c.z - l.z) < 8)) return l;
+      }
+    }
+    return null;
+  }
+
   /** A signalised junction near (x, z) with the most sidewalk walks round it (for a look at the traffic). */
   busyJunction(x: number, z: number): THREE.Vector3 | null {
     let best: Signal | null = null;
@@ -302,6 +382,7 @@ export class TrafficSystem {
     this.edges = [];
     this.signals = [];
     this.cars = [];
+    this.player = null;
     this.peds = [];
     this.loops = [];
     this.stalls = [];
@@ -1311,7 +1392,7 @@ export class TrafficSystem {
     const s = this.rand() * L.len;
     return {
       loop, s, dir: this.rand() < 0.5 ? 1 : -1, speed: 1.1 + this.rand() * 0.5, slot: this.peds.length, state: 'walk', lastDoor: -1, timer: 0,
-      ax: 0, az: 0, ay: 0, bx: 0, bz: 0, by: 0, t: 0, toLoop: -1, toK: -1, lastK: -1, x: 0, y: L.y, z: 0, hx: 1, hz: 0, phase: this.rand() * 6, moving: true, yieldT: 0, seg: 1, shown: true,
+      ax: 0, az: 0, ay: 0, bx: 0, bz: 0, by: 0, t: 0, toLoop: -1, toK: -1, lastK: -1, x: 0, y: L.y, z: 0, hx: 1, hz: 0, phase: this.rand() * 6, moving: true, yieldT: 0, seg: 1, shown: true, ox: 0, oz: 0, hop: 0,
     };
   }
 
@@ -1414,10 +1495,42 @@ export class TrafficSystem {
       else this.grid.set(k, [a]);
     };
     for (const c of this.cars) if (!offMap(c)) put(c);
+    if (this.player) put(this.player);
     for (const p of this.peds) if (p.state !== 'inside') put(p);
     for (const c of this.cars) this.stepCar(c, dt);
     for (const p of this.peds) this.stepPed(p, dt);
+    for (const p of this.peds) if (this.player || p.ox || p.oz || p.hop) this.dodge(p, dt);
     this.writeInstances(camera);
+  }
+
+  /** Anyone in the player's way jumps aside, and strolls back once it has gone by. */
+  private dodge(p: Ped, dt: number): void {
+    const c = this.player;
+    let pushed = false;
+    if (c && Math.abs(p.x - c.x) < 45 && Math.abs(p.z - c.z) < 45 && Math.abs(p.y - c.y) < 3) {
+      const dx = p.x + p.ox - c.x;
+      const dz = p.z + p.oz - c.z;
+      const along = dx * c.hx + dz * c.hz;
+      const side = -dx * c.hz + dz * c.hx;
+      const room = halfW(c) + 0.75;
+      if (along > -c.halfLen - 0.4 && along < c.halfLen + 0.6 + c.v * 0.7 && Math.abs(side) < room) {
+        // Off to whichever side is nearer; right beside the bodywork, at once.
+        const touching = Math.abs(along) < c.halfLen + 0.4;
+        const step = (side < 0 ? -1 : 1) * Math.min(room - Math.abs(side), touching ? Infinity : 7 * dt);
+        p.ox -= c.hz * step;
+        p.oz += c.hx * step;
+        pushed = c.v > 0.3;
+      }
+    }
+    const away = Math.hypot(p.ox, p.oz);
+    if (pushed) p.hop = Math.min(0.5, p.hop + dt * 3);
+    else p.hop = Math.max(0, p.hop - dt * 2.5);
+    // Back to the walk, unless the car is still there.
+    if (!pushed && away && !(c && Math.hypot(p.x - c.x, p.z - c.z) < c.halfLen + 2.5)) {
+      const k = Math.max(0, 1 - (1.4 * dt) / away);
+      p.ox = k > 0 ? p.ox * k : 0;
+      p.oz = k > 0 ? p.oz * k : 0;
+    }
   }
 
   private near(x: number, z: number, r: number, fn: (a: Car | Ped) => void): void {
@@ -1644,6 +1757,7 @@ export class TrafficSystem {
   private entryClear(c: Car): boolean {
     // (The whole list, not the grid: another visitor may have set off this very update.)
     for (const o of this.cars) if (o !== c && !offMap(o) && Math.abs(o.x - c.x) + Math.abs(o.z - c.z) < 56 && Math.hypot(o.x - c.x, o.z - c.z) < 40) return false;
+    if (this.player && Math.hypot(this.player.x - c.x, this.player.z - c.z) < 40) return false;
     return true;
   }
 
@@ -2045,7 +2159,7 @@ export class TrafficSystem {
         q.setFromEuler(e);
         const swing = p.moving ? Math.sin(p.phase) * 0.6 : 0;
         const bob = p.moving ? Math.abs(Math.cos(p.phase)) * 0.05 : 0;
-        m.compose(pos.set(p.x, p.y + bob, p.z), q, one);
+        m.compose(pos.set(p.x + p.ox, p.y + bob + p.hop, p.z + p.oz), q, one);
         P.torso.setMatrixAt(i, part.makeTranslation(0, 0.72, 0).premultiply(m));
         P.head.setMatrixAt(i, part.makeTranslation(0, 1.44, 0).premultiply(m));
         P.hair.setMatrixAt(i, part.makeTranslation(0, 1.44, 0).premultiply(m));

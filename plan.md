@@ -1014,8 +1014,22 @@ The user's feedback: some boarding bridges aren't connected to the terminal, the
 - **Pirate ship:** the flat hull's ends reached further from the pivot than its middle, down through the platform. The keel now follows an arc about the pivot, so the gap to the platform (0.5 m) is the same all the way through the swing.
 - **Checked:** on 13 seeds (1-9, 1000, 1411, 4151, 2644) no point of the motorway, ramps, crossroad or highways lies under the rendered terrain at any detail level. Seed 1 traffic run: no overlaps. Screenshots of seed 1.
 
+## Drive around (done)
+
+The user asked to be able to drive around the city.
+
+- **Getting in:** "🚗 Drive a car (F)" in the City menu, the F key, or `?drive=1`. The car starts on the street nearest to where the camera is looking. Esc or F gets out; a new region or a "Go to" button does too.
+- **Keys:** W / S go, brake and reverse, A / D steer, Space handbrake (drifts), C camera (chase, far, bumper), V vehicle, R back on the road. Drag looks round, the wheel sets the distance, and a click on the minimap moves the car to the road there.
+- **Vehicles** (`src/city/drive.ts`): sedan, hatchback, SUV, pickup, van, taxi, delivery truck and city bus, each with its own speed, grip and steering. Wheels turn, the body leans, brake lamps light, and headlights light the road at night.
+- **Ground and walls** (`src/city/driveWorld.ts`): the triangles of the scene's own meshes, indexed when the car comes near them. Flat ones are ground, steep ones at the car's height are walls. Streets, bridge, motorway, port, airport, boardwalks, buildings, fences, lamp posts and forest trees all count. In the water the car sinks and is put back on the nearest road.
+- **Traffic** (`traffic.ts`: `setPlayer`, `vehiclesNear`, `laneNear`): other cars brake for the player's car and it bumps off them. People on the sidewalks jump aside.
+- **Cost:** under 2 ms a frame. Detail distances are shorter while driving (170 m / 450 m).
+- **Checked** in Chrome on seeds 1 and 7: an autopilot drove every highway, the motorway both ways, the crossroad, all eight ramps and the island bridge without leaving the surface; 22 minutes of random driving in all eight vehicles had no falls, no jams and nobody inside the car.
+- **Limits:** the crowds at the squares, clubs, beaches and theme park don't react (the car passes through them). No sound yet.
+
 ## Next
 - Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
+  - Measured on an Iris Xe at 1600 × 900: the Lab test averages 22 fps, the city and driving 12–24 fps (the laptop's clock speed swings a lot). No one layer dominates: buildings, terrain, forest, motorway / port / airport and traffic each draw 0.45–0.75M of about 3M triangles.
 - Check the toy trees and the new toy aircraft on screen on a real GPU.
 - Car parks: two cars manoeuvring in the same car park can still block each other until the unjam valve sends one home.
 - The realistic style could also cover the people and the parked buses, trucks and service vehicles in lots (they keep their toy colours).

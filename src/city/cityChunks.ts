@@ -258,6 +258,17 @@ export class CityChunks {
     if (this.job && this.job.chunk === ch && this.job.level === level) this.job = null;
   }
 
+  /** The most detailed meshes built for each chunk within r of (x, z) (for collisions; they may be hidden). */
+  groupsNear(x: number, z: number, r: number): THREE.Group[] {
+    const out: THREE.Group[] = [];
+    for (const ch of this.chunks) {
+      if (x < ch.box.min.x - r || x > ch.box.max.x + r || z < ch.box.min.z - r || z > ch.box.max.z + r) continue;
+      const g = ch.levels[0] ?? ch.levels[1] ?? ch.levels[2];
+      if (g) out.push(g);
+    }
+    return out;
+  }
+
   /** Nearest lot whose bounds the ray hits. */
   pick(ray: THREE.Ray): CityLotInstance | null {
     let best: CityLotInstance | null = null;

@@ -169,12 +169,16 @@ export class Leisure {
     this.count = this.rides.length + this.boats.length + this.people.length;
   }
 
+  /** The boardwalks, the pier and everything else that stands still (for driving on and into). */
+  readonly statics: THREE.Group[] = [];
+
   private addStatic(B: MeshBuilder, mats: CityMaterials): void {
     const g = B.build(mats.materials, mats.depthMaterials);
     g.traverse((m) => {
       if (m instanceof THREE.Mesh) m.updateMatrix();
     });
     this.root.add(g);
+    this.statics.push(g);
   }
 
   // ---------------------------------------------------------------- people
@@ -1375,6 +1379,7 @@ export class Leisure {
     this.parts = new Parts();
     this.rides = [];
     this.people = [];
+    this.statics.length = 0;
     this.groups = [];
     this.groupIndex.clear();
     this.figure = {};

@@ -29,6 +29,7 @@ import { AirTraffic } from './airTraffic';
 import { TrafficSystem } from './traffic';
 import { CityLife } from './cityLife';
 import { Leisure } from './leisure';
+import { Drive } from './drive';
 import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { setVisualStyle, type VisualStyle } from '../render/visualStyle';
 import { ToyForest } from '../render/toyForest';
@@ -93,8 +94,9 @@ const traffic = new TrafficSystem();
 let terrainLodStale = true;
 const life = new CityLife();
 const leisure = new Leisure();
+const drive = new Drive();
 const DETAILS = { waterTanks: 0.4, props: 1, cars: 0.85 };
-scene.add(anim.root, helis.root, trains.root, air.root, traffic.root, life.root, leisure.root);
+scene.add(anim.root, helis.root, trains.root, air.root, traffic.root, life.root, leisure.root, drive.root);
 const labels = new THREE.Group();
 scene.add(labels);
 
@@ -143,6 +145,7 @@ const params = {
   island: () => flySite('island'),
   farms: () => flySite('farm'),
   street: () => streetView(),
+  drive: () => toggleDrive(),
 };
 // The realistic style goes with the classic trees.
 if (params.style === 'realistic') params.treeStyle = 'classic';
@@ -160,6 +163,7 @@ go.add(params, 'towns').name('🏘 Next town');
 go.add(params, 'island').name('🏝 Island');
 go.add(params, 'farms').name('🌾 Farmland');
 go.add(params, 'street').name('🚶 Street level');
+const driveButton = gui.add(params, 'drive').name('🚗 Drive a car (F)');
 const view = gui.addFolder('View');
 view.add(params, 'night').name('🌙 night').onChange(applyTimeOfDay);
 view.add(params, 'shadows').onChange(() => {
@@ -167,7 +171,7 @@ view.add(params, 'shadows').onChange(() => {
   requestRender(true);
 });
 view.add(params, 'labels').onChange(() => {
-  labels.visible = params.labels;
+  labels.visible = params.labels && !drive.active;
   requestRender();
 });
 view.add(params, 'animate').name('▶ animations');
@@ -262,6 +266,7 @@ function applyTimeOfDay(): void {
   anim.setNight(night);
   life.setNight(night);
   leisure.setNight(night);
+  drive.setNight(night);
   bloom.enabled = night;
   requestRender(true);
 }
@@ -300,7 +305,17 @@ zoningCanvas.addEventListener('click', () => {
 });
 const progressEl = document.getElementById('progress')!;
 
+/**
+ * Nothing under `o` moves any more: work out its world matrices now, and leave it out of the update of every
+ * matrix in the scene that each frame starts with (thousands of objects).
+ */
+function settleMatrices(o: THREE.Object3D): void {
+  o.updateMatrixWorld(true);
+  o.updateMatrixWorld = () => {};
+}
+
 function regenerate(): void {
+  stopDriving();
   busy.style.display = 'block';
   setTimeout(() => {
     history.replaceState(null, '', urlQuery());
@@ -365,6 +380,8 @@ function regenerate(): void {
     chunks.nearDist = params.nearDist;
     chunks.farDist = params.farDist;
     scene.add(chunks.root);
+    // (Each chunk's group sets its own matrices as it's built.)
+    for (const o of [terrain.root, streets, extras, chunks.root]) settleMatrices(o);
     // Street life: the driveway cars become the moving cars (taken out of their lots' models before
     // those are meshed), pedestrians on the sidewalks.
     traffic.build({ layout, map, chunks, mats, signals: streetScene.signals, metros: streetScene.metros, seed: params.seed });
@@ -394,6 +411,7 @@ function regenerate(): void {
       camera.position.copy(p);
       controls.target.copy(t);
     }
+    if (firstView && url.get('drive') === '1') startDriving();
     firstView = false;
     busy.style.display = 'none';
     requestRender(true);
@@ -535,7 +553,7 @@ function buildLabels(l: CityLayout): void {
     o.position.set(q.at.x, q.at.y + 40, q.at.z);
     labels.add(o);
   }
-  labels.visible = params.labels;
+  labels.visible = params.labels && !drive.active;
 }
 
 /** Animations and helicopters, once every lot has its model. */
@@ -555,6 +573,7 @@ function buildLife(): void {
 
 let fly: { t: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromT: THREE.Vector3; toT: THREE.Vector3 } | null = null;
 function flyTo(pos: THREE.Vector3, target: THREE.Vector3): void {
+  stopDriving();
   fly = { t: 0, fromPos: camera.position.clone(), toPos: pos, fromT: controls.target.clone(), toT: target };
 }
 
@@ -603,6 +622,80 @@ function streetView(): void {
   flyTo(pos, pos.clone().add(new THREE.Vector3(dx * 30, 2, dz * 30)));
 }
 
+// ---------------------------------------------------------------- driving
+
+const hintEl = document.getElementById('hint')!;
+const driveHud = document.getElementById('driveHud')!;
+const driveSpeed = document.getElementById('driveSpeed')!;
+const driveName = document.getElementById('driveName')!;
+const HINT = hintEl.textContent!;
+const DRIVE_HINT = 'W / S: go / brake + reverse · A / D: steer · Space: handbrake · C: camera · V: vehicle · R: back on the road · Drag: look round · F / Esc: get out';
+
+/** Take the wheel on the street nearest to where the camera is looking. */
+function startDriving(): void {
+  if (drive.active || !layout || !map || !chunks || !terrain || !streets || !extras) return;
+  const c = chunks;
+  const dir = new THREE.Vector3().subVectors(controls.target, camera.position);
+  const ok = drive.start(
+    { map, mats, traffic, trafficOn: () => params.traffic, fixed: [streets, extras, terrain.infra, ...leisure.statics], buildings: (x, z, r) => c.groupsNear(x, z, r) },
+    controls.target.x, controls.target.z, dir.x, dir.z,
+  );
+  if (!ok) return;
+  fly = null;
+  followee = null;
+  keys.clear();
+  controls.enabled = false;
+  // (Otherwise Space, the handbrake, would press the menu button again.)
+  (document.activeElement as HTMLElement | null)?.blur();
+  labels.visible = false;
+  labelRenderer.render(scene, camera);
+  // At street level the next buildings hide the rest: less detail further off, for a better frame rate.
+  chunks.nearDist = Math.min(params.nearDist, 170);
+  chunks.farDist = Math.min(params.farDist, 450);
+  chunks.budgetMs = 5;
+  tooltip.style.display = 'none';
+  renderer.domElement.style.cursor = '';
+  driveHud.style.display = 'block';
+  hintEl.textContent = DRIVE_HINT;
+  driveButton.name('🚗 Stop driving (F)');
+  requestRender(true);
+}
+
+function stopDriving(): void {
+  if (!drive.active) return;
+  drive.stop();
+  controls.enabled = true;
+  camera.fov = 50;
+  camera.updateProjectionMatrix();
+  labels.visible = params.labels;
+  if (chunks) {
+    chunks.nearDist = params.nearDist;
+    chunks.farDist = params.farDist;
+    chunks.budgetMs = 9;
+  }
+  driveHud.style.display = 'none';
+  hintEl.textContent = HINT;
+  driveButton.name('🚗 Drive a car (F)');
+  requestRender(true);
+}
+
+function toggleDrive(): void {
+  if (drive.active) stopDriving();
+  else startDriving();
+}
+
+window.addEventListener('keydown', (e) => {
+  if ((e.target as HTMLElement | null)?.closest?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'KeyF' && !e.repeat) toggleDrive();
+  if (!drive.active) return;
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Escape') stopDriving();
+  else if (e.code === 'KeyC') drive.nextCamera();
+  else if (e.code === 'KeyV') drive.nextVehicle();
+  else if (e.code === 'KeyR') drive.reset();
+});
+
 // ---------------------------------------------------------------- picking
 
 const tooltip = document.getElementById('tooltip')!;
@@ -610,10 +703,14 @@ const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 let hoverEv: PointerEvent | null = null;
 let downAt = { x: 0, y: 0 };
-renderer.domElement.addEventListener('pointermove', (e) => (hoverEv = e));
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!drive.active) hoverEv = e;
+  else if (e.buttons) drive.look(e.movementX, e.movementY);
+});
+renderer.domElement.addEventListener('wheel', (e) => drive.active && drive.wheel(e.deltaY), { passive: true });
 renderer.domElement.addEventListener('pointerdown', (e) => (downAt = { x: e.clientX, y: e.clientY }));
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4 || !chunks) return;
+  if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4 || !chunks || drive.active) return;
   const h = pickAt(e);
   if (!h?.bounds) return;
   const b = h.bounds;
@@ -730,6 +827,10 @@ mini.addEventListener('click', (e) => {
   const r = mini.getBoundingClientRect();
   const x = ((e.clientX - r.left) / r.width) * map.size - map.size / 2;
   const z = ((e.clientY - r.top) / r.height) * map.size - map.size / 2;
+  if (drive.active) {
+    drive.reset(x, z);
+    return;
+  }
   const t = new THREE.Vector3(x, Math.max(0, heightAt(map, x, z)), z);
   const dir = new THREE.Vector3().subVectors(camera.position, controls.target).setY(0).normalize();
   flyTo(t.clone().addScaledVector(dir, 450).setY(t.y + 300), t);
@@ -745,7 +846,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 function applyKeys(dt: number): boolean {
-  if (!keys.size) return false;
+  if (!keys.size || drive.active) return false;
   const k = (...c: string[]) => c.some((x) => keys.has(x));
   const fwd = new THREE.Vector3().subVectors(controls.target, camera.position).setY(0).normalize();
   const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0));
@@ -832,11 +933,17 @@ renderer.setAnimationLoop((time: number) => {
     moving = true;
   }
   if (applyKeys(dt)) moving = true;
-  if (map) {
+  if (drive.active) {
+    drive.update(dt, (...codes) => codes.some((c) => keys.has(c)));
+    drive.camera(camera, controls.target, dt);
+    driveSpeed.textContent = String(Math.round(Math.abs(drive.speed) * 3.6));
+    driveName.textContent = drive.vehicleName;
+    moving = true;
+  } else if (map) {
     const g = Math.max(0, heightAt(map, camera.position.x, camera.position.z)) + 1.5;
     if (camera.position.y < g) camera.position.y = g;
   }
-  if (controls.update()) moving = true;
+  if (!drive.active && controls.update()) moving = true;
   if (moving) needsRender = true;
 
   // Stream buildings in.
@@ -867,7 +974,7 @@ renderer.setAnimationLoop((time: number) => {
   // Street furniture only near the camera.
   if (streetScene && (moving || needsRender)) {
     const cam = new THREE.Vector3(camera.position.x, 0, camera.position.z);
-    for (const f of streetScene.furniture) f.group.visible = f.centre.distanceTo(cam) < 520;
+    for (const f of streetScene.furniture) f.group.visible = f.centre.distanceTo(cam) < (drive.active ? 340 : 520);
   }
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
@@ -892,7 +999,7 @@ renderer.setAnimationLoop((time: number) => {
     }
   }
   // ?follow=car|person: the camera chases the nearest car on the move (or person walking).
-  if (followKind && params.traffic) {
+  if (followKind && params.traffic && !drive.active) {
     if (!followee || !followee.active()) followee = traffic.pick(followKind, controls.target.x, controls.target.z);
     if (followee) {
       const f = followee;
@@ -925,7 +1032,7 @@ renderer.setAnimationLoop((time: number) => {
     needsRender = false;
     renderer.info.reset();
     composer.render();
-    labelRenderer.render(scene, camera);
+    if (labels.visible || !drive.active) labelRenderer.render(scene, camera);
     lastTris = renderer.info.render.triangles;
     lastCalls = renderer.info.render.calls;
     drawMiniMarker();
