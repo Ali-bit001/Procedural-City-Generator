@@ -302,6 +302,7 @@ export function routeRailway(
       y[i] = y[i] + (lv - y[i]) * smoothstep(14, 8, Math.abs(d));
     }
   }
+  clearHorizon(map, path, y, 6, 0.8);
   gradeUp(y, pathCum, 0.025);
   // High stretches and road overbridges are viaduct; the rest sits on an embankment or in a cutting.
   const regDeck: RailDeck[] = path.map((_, i) => (y[i] - ground[i] > 3.6 || overs.some((s) => Math.abs(s - pathCum[i]) < 24) ? 'viaduct' : 'ground'));
@@ -680,7 +681,7 @@ export function smoothPath(p: P2[], pins: P2[]): P2[] {
   return res;
 }
 
-/** The rendered horizon ring's height (bilinear over its size/16 lattice). */
+/** The horizon ring's height exactly as rendered: two triangles per size/16 cell, the map's own heights along its edge. */
 export function horizonAt(map: TerrainMap, x: number, z: number): number {
   const hc = map.size / 16;
   const fx = x / hc;
@@ -689,8 +690,32 @@ export function horizonAt(map: TerrainMap, x: number, z: number): number {
   const b = Math.floor(fz);
   const tx = fx - a;
   const tz = fz - b;
-  const H = (i: number, j: number) => map.horizon(i * hc, j * hc);
-  return (H(a, b) * (1 - tx) + H(a + 1, b) * tx) * (1 - tz) + (H(a, b + 1) * (1 - tx) + H(a + 1, b + 1) * tx) * tz;
+  const edge = map.size / 2 + 1;
+  const H = (i: number, j: number) => (Math.abs(i * hc) <= edge && Math.abs(j * hc) <= edge ? heightAt(map, i * hc, j * hc) : map.horizon(i * hc, j * hc));
+  if (tx + tz <= 1) return H(a, b) * (1 - tx - tz) + H(a + 1, b) * tx + H(a, b + 1) * tz;
+  return H(a + 1, b + 1) * (tx + tz - 1) + H(a + 1, b) * (1 - tz) + H(a, b + 1) * (1 - tx);
+}
+
+/**
+ * Past the map edge nothing is graded, so a line's heights `y` are raised there to clear the highest the
+ * horizon's ground gets across its width (grade them up to that afterwards).
+ */
+export function clearHorizon(map: TerrainMap, path: P2[], y: number[], hw: number, by: number): void {
+  const half = map.size / 2;
+  path.forEach((p, i) => {
+    if (Math.abs(p[0]) < half - hw - 12 && Math.abs(p[1]) < half - hw - 12) return;
+    const a = path[Math.max(0, i - 1)];
+    const b = path[Math.min(path.length - 1, i + 1)];
+    const d = norm([b[0] - a[0], b[1] - a[1]]);
+    for (let k = -3; k <= 3; k++) {
+      const o = (hw * k) / 3;
+      for (const f of [-10, -5, 0, 5, 10]) {
+        const x = p[0] - d[1] * o + d[0] * f;
+        const z = p[1] + d[0] * o + d[1] * f;
+        if (Math.abs(x) > half - 1 || Math.abs(z) > half - 1) y[i] = Math.max(y[i], horizonAt(map, x, z) + by);
+      }
+    }
+  });
 }
 
 /** Cut and fill: under the track at its level, banks (about 1 in 2) easing back into the ground. Viaducts stand on the ground as it is. */

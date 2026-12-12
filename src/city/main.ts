@@ -854,6 +854,14 @@ renderer.setAnimationLoop((time: number) => {
   if (terrain && (moving || terrainLodStale)) {
     terrainLodStale = false;
     if (updateTerrainLod(terrain, camera.position, 700, 2400)) needsRender = true;
+    // High up nothing is close: a further near plane, so that roads don't flicker into the ground far below.
+    const up = map ? camera.position.y - Math.max(0, heightAt(map, camera.position.x, camera.position.z)) : 0;
+    const near = Math.max(0.5, Math.min(40, (up - 100) * 0.02));
+    if (Math.abs(near - camera.near) > camera.near * 0.1) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+      needsRender = true;
+    }
   }
   if (toyForest && toyForest.root.visible && toyForest.update(camera.position)) requestRender(true);
   // Street furniture only near the camera.

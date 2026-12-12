@@ -39,6 +39,8 @@ export interface Airport {
 export const AIRPORT = { width: 45, taxiQ: 170, taxiW: 23, apronQ0: 182, apronQ1: 342, termQ0: 342, termQ1: 388, roadQ0: 391, roadQ1: 403, parkQ0: 414, parkQ1: 458, outerQ: 465, apronS: 330, field0: -82 };
 /** Contact stands along the terminal (s of each stand centreline). */
 export const STAND_S = [-240, -160, -80, 0, 80, 160, 240];
+/** Half length of the terminal: past the jet bridges of the outermost stands (each 9 m to the +s side of its stand). */
+const TERM_S = 258;
 /** Stands kept free for the animated traffic. */
 export const LIVE_STANDS = [1, 3, 5];
 /** Where an aircraft's nose stops at a contact stand. */
@@ -206,36 +208,37 @@ export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
 
   // ---- Terminal: long glass hall under a vaulted roof, a taller central hall.
   const termH = 17;
-  F.box('solid', -220, 0, termQ0, 220, termH, termQ1, col('#d8d6d0'));
+  F.box('solid', -TERM_S, 0, termQ0, TERM_S, termH, termQ1, col('#d8d6d0'));
   const facade = (s0: number, s1: number, y0: number, y1: number) => {
     b.winQuad('window', F.p(s0, y0, termQ0 - 0.05), F.p(s1, y0, termQ0 - 0.05), F.p(s1, y1, termQ0 - 0.05), F.p(s0, y1, termQ0 - 0.05), GLASS, s1 - s0, y1 - y0, STYLE_ID.curtain, 1.5, F.dir(0, 0, -1));
     b.winQuad('window', F.p(s1, y0, termQ1 + 0.05), F.p(s0, y0, termQ1 + 0.05), F.p(s0, y1, termQ1 + 0.05), F.p(s1, y1, termQ1 + 0.05), GLASS, s1 - s0, y1 - y0, STYLE_ID.curtain, 1.3, F.dir(0, 0, 1));
   };
-  for (let f = 0; f < 3; f++) facade(-218, 218, 1 + f * 5.2, 1 + (f + 1) * 5.2 - 0.3);
-  for (const e of [-1, 1]) b.winQuad('window', F.p(e * 220.05, 1, e > 0 ? termQ0 : termQ1), F.p(e * 220.05, 1, e > 0 ? termQ1 : termQ0), F.p(e * 220.05, 16, e > 0 ? termQ1 : termQ0), F.p(e * 220.05, 16, e > 0 ? termQ0 : termQ1), GLASS, termQ1 - termQ0, 15, STYLE_ID.curtain, 1.2, F.dir(e, 0, 0));
+  for (let f = 0; f < 3; f++) facade(-TERM_S + 2, TERM_S - 2, 1 + f * 5.2, 1 + (f + 1) * 5.2 - 0.3);
+  for (const e of [-1, 1]) b.winQuad('window', F.p(e * (TERM_S + 0.05), 1, e > 0 ? termQ0 : termQ1), F.p(e * (TERM_S + 0.05), 1, e > 0 ? termQ1 : termQ0), F.p(e * (TERM_S + 0.05), 16, e > 0 ? termQ1 : termQ0), F.p(e * (TERM_S + 0.05), 16, e > 0 ? termQ0 : termQ1), GLASS, termQ1 - termQ0, 15, STYLE_ID.curtain, 1.2, F.dir(e, 0, 0));
   // Vaulted roof: arcs across the building, running the whole length, with a deep overhang landside.
   const v0 = termQ0 - 6;
   const v1 = termQ1 + 3;
   const arcs = 10;
+  const roofS = TERM_S + 12;
   const roofY = (t: number) => termH + 0.6 + 7 * Math.sin(Math.PI * t);
   for (let k = 0; k < arcs; k++) {
     const t0 = k / arcs;
     const t1 = (k + 1) / arcs;
     const qa = v0 + (v1 - v0) * t0;
     const qb = v0 + (v1 - v0) * t1;
-    b.quad('solid', F.p(-232, roofY(t0), qa), F.p(232, roofY(t0), qa), F.p(232, roofY(t1), qb), F.p(-232, roofY(t1), qb), WHITE, F.dir(0, 1, 0));
-    b.quad('solid', F.p(-232, roofY(t0) - 0.5, qa), F.p(-232, roofY(t1) - 0.5, qb), F.p(232, roofY(t1) - 0.5, qb), F.p(232, roofY(t0) - 0.5, qa), col('#e2e0da'), F.dir(0, -1, 0));
+    b.quad('solid', F.p(-roofS, roofY(t0), qa), F.p(roofS, roofY(t0), qa), F.p(roofS, roofY(t1), qb), F.p(-roofS, roofY(t1), qb), WHITE, F.dir(0, 1, 0));
+    b.quad('solid', F.p(-roofS, roofY(t0) - 0.5, qa), F.p(-roofS, roofY(t1) - 0.5, qb), F.p(roofS, roofY(t1) - 0.5, qb), F.p(roofS, roofY(t0) - 0.5, qa), col('#e2e0da'), F.dir(0, -1, 0));
   }
   for (const e of [-1, 1]) for (let k = 0; k < arcs; k++) {
     const t0 = k / arcs;
     const t1 = (k + 1) / arcs;
-    b.quad('solid', F.p(e * 232, termH + 0.1, v0 + (v1 - v0) * t0), F.p(e * 232, termH + 0.1, v0 + (v1 - v0) * t1), F.p(e * 232, roofY(t1), v0 + (v1 - v0) * t1), F.p(e * 232, roofY(t0), v0 + (v1 - v0) * t0), WHITE, F.dir(e, 0, 0));
+    b.quad('solid', F.p(e * roofS, termH + 0.1, v0 + (v1 - v0) * t0), F.p(e * roofS, termH + 0.1, v0 + (v1 - v0) * t1), F.p(e * roofS, roofY(t1), v0 + (v1 - v0) * t1), F.p(e * roofS, roofY(t0), v0 + (v1 - v0) * t0), WHITE, F.dir(e, 0, 0));
   }
   // Skylight bands along the vault.
   for (const t of [0.3, 0.5, 0.7]) {
     const qa = v0 + (v1 - v0) * (t - 0.025);
     const qb = v0 + (v1 - v0) * (t + 0.025);
-    for (let s = -215; s < 215; s += 43) b.quad('glass', F.p(s, roofY(t - 0.025) + 0.08, qa), F.p(s + 38, roofY(t - 0.025) + 0.08, qa), F.p(s + 38, roofY(t + 0.025) + 0.08, qb), F.p(s, roofY(t + 0.025) + 0.08, qb), col('#6f8fa6'), F.dir(0, 1, 0));
+    for (let s = -TERM_S + 5; s < TERM_S - 5; s += 43) b.quad('glass', F.p(s, roofY(t - 0.025) + 0.08, qa), F.p(s + 38, roofY(t - 0.025) + 0.08, qa), F.p(s + 38, roofY(t + 0.025) + 0.08, qb), F.p(s, roofY(t + 0.025) + 0.08, qb), col('#6f8fa6'), F.dir(0, 1, 0));
   }
   // Airside: gate lounges are lit through the glass; a sign on the landside face.
   F.box('solid', -40, termH - 4.5, termQ1 + 0.1, 40, termH - 1.5, termQ1 + 0.5, col('#1f3f73'));
@@ -243,21 +246,22 @@ export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
 
   // ---- Landside: arrivals road at ground, the departures road raised over it, ramps, car park, loop road.
   const deckY = 6.4;
+  const deckS = TERM_S + 2;
   flat(-345, 345, roadQ0, roadQ1, 0.05, TAXI);
   for (let s = -340; s < 340; s += 9) flat(s, s + 3, (roadQ0 + roadQ1) / 2 - 0.1, (roadQ0 + roadQ1) / 2 + 0.1, 0.07, WHITE);
   // Departures deck on columns, kerbside canopy, parapet.
-  F.box('solid', -250, deckY - 1.1, roadQ0 - 3, 250, deckY, roadQ1, CONC);
-  flat(-250, 250, roadQ0 - 3, roadQ0 - 0.5, deckY + 0.15, col('#cfcac0'));
-  flat(-250, 250, roadQ0 - 0.5, roadQ1, deckY + 0.02, TAXI);
-  for (let s = -245; s < 245; s += 9) flat(s, s + 3, (roadQ0 + roadQ1) / 2 - 0.1, (roadQ0 + roadQ1) / 2 + 0.1, deckY + 0.04, WHITE);
-  F.box('solid', -250, deckY, roadQ1 - 0.4, 250, deckY + 1.1, roadQ1, CONC);
+  F.box('solid', -deckS, deckY - 1.1, roadQ0 - 3, deckS, deckY, roadQ1, CONC);
+  flat(-deckS, deckS, roadQ0 - 3, roadQ0 - 0.5, deckY + 0.15, col('#cfcac0'));
+  flat(-deckS, deckS, roadQ0 - 0.5, roadQ1, deckY + 0.02, TAXI);
+  for (let s = -deckS + 5; s < deckS - 5; s += 9) flat(s, s + 3, (roadQ0 + roadQ1) / 2 - 0.1, (roadQ0 + roadQ1) / 2 + 0.1, deckY + 0.04, WHITE);
+  F.box('solid', -deckS, deckY, roadQ1 - 0.4, deckS, deckY + 1.1, roadQ1, CONC);
   for (let s = -240; s <= 240; s += 24) F.box('solid', s - 0.6, 0, roadQ1 - 1.6, s + 0.6, deckY - 1.1, roadQ1 - 0.4, CONC);
-  for (let s = -210; s <= 210; s += 30) F.box('solid', s - 0.15, deckY, roadQ0 - 2.2, s + 0.15, deckY + 4, roadQ0 - 1.9, STEEL);
-  F.box('solid', -220, deckY + 4, roadQ0 - 3.5, 220, deckY + 4.3, roadQ0 + 2.5, GLASS);
+  for (let s = -240; s <= 240; s += 30) F.box('solid', s - 0.15, deckY, roadQ0 - 2.2, s + 0.15, deckY + 4, roadQ0 - 1.9, STEEL);
+  F.box('solid', -TERM_S, deckY + 4, roadQ0 - 3.5, TERM_S, deckY + 4.3, roadQ0 + 2.5, GLASS);
   // Ramps: from each end of the deck down to the loop road, alongside the arrivals road.
   for (const e of [-1, 1]) {
-    const sA = e * 250;
-    const sB = e * 330;
+    const sA = e * deckS;
+    const sB = e * 336;
     const qa = roadQ1;
     const qb = roadQ1 + 8;
     b.quad('solid', F.p(sA, deckY + 0.02, qa), F.p(sB, 0.06, qa), F.p(sB, 0.06, qb), F.p(sA, deckY + 0.02, qb), TAXI, F.dir(0, 1, 0));

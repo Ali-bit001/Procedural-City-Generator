@@ -86,6 +86,8 @@ export interface TerrainMap {
   moisture: Float32Array;
   /** Per sample: 0 dry, 1 sea, 2 lake. */
   water: Uint8Array;
+  /** Per sample: the highest the ground may be drawn (under roads laid by the city); Infinity elsewhere. */
+  cap?: Float32Array;
   /** Per sample: ZONE code. */
   zone: Uint8Array;
   sites: Site[];

@@ -18,7 +18,7 @@ import { heightAt, inPolygon, type Link, type LinkPoint, type Site, type Terrain
 import { smoothstep } from '../terrain/noise';
 import type { P2 } from './graph';
 import type { Road } from './layout';
-import { astar, crossingsOf, cumOf, gradeUp, horizonAt, liftAround, smoothPath } from './railway';
+import { RAIL_TOP, astar, clearHorizon, crossingsOf, cumOf, gradeUp, horizonAt, liftAround, smoothPath, type Railway } from './railway';
 import * as DM from '../core/dmath';
 
 export interface MPt {
@@ -188,20 +188,26 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
       if (map.sites.some((s) => s.kind === 'farm' && inPolygon(x, z, s.outline))) c += 3;
       if (inPolygon(x, z, scaled(city, 1.3))) c += 3;
       if (hwNear[k]) c += 5;
+      // Not along the map's border (its ends only cross it).
+      const border = half - Math.max(Math.abs(x), Math.abs(z));
+      if (border < 48) c = Infinity;
+      else if (border < 170) c += 10;
       baseCost[k] = c;
     }
   }
-  for (const cand of cands) {
-    const cost = baseCost.slice();
+  // First with the two halves kept well apart; if no crossing allows that, wherever they can go.
+  for (const apart of [true, false]) for (const cand of cands) {
+    const openCost = baseCost.slice();
     // The interchange's own ground is off limits (the run through it is laid straight).
     {
       const [ci, cj] = cellOf(cand.I);
       const rr = Math.ceil(230 / CELL);
-      for (let j = Math.max(0, cj - rr); j <= Math.min(n - 1, cj + rr); j++) for (let i = Math.max(0, ci - rr); i <= Math.min(n - 1, ci + rr); i++) if (Math.hypot(cx(i) - cand.I[0], cx(j) - cand.I[1]) < 230) cost[j * n + i] = Infinity;
+      for (let j = Math.max(0, cj - rr); j <= Math.min(n - 1, cj + rr); j++) for (let i = Math.max(0, ci - rr); i <= Math.min(n - 1, ci + rr); i++) if (Math.hypot(cx(i) - cand.I[0], cx(j) - cand.I[1]) < 230) openCost[j * n + i] = Infinity;
     }
     const { I, h, link } = cand;
     for (const skew of [0, 0.3, -0.3]) {
     const m: P2 = [-h[1] * DM.cos(skew) + h[0] * DM.sin(skew), h[0] * DM.cos(skew) + h[1] * DM.sin(skew)];
+    const cost = openCost.slice();
     // Each end: the first dry map-edge point found by turning a ray off the motorway's direction.
     const edgeTarget = (dir: P2): P2 | null => {
       for (const turn of [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0, 1.25, -1.25]) {
@@ -214,7 +220,6 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
       }
       return null;
     };
-    const ends: P2[] = [];
     const legs: P2[][] = [];
     for (const side of [-1, 1]) {
       const from: P2 = [I[0] + m[0] * side * MW.straight, I[1] + m[1] * side * MW.straight];
@@ -228,33 +233,59 @@ export function planMotorway(map: TerrainMap, nodes: { x: number; z: number; y: 
       pts[0] = from;
       pts[pts.length - 1] = target;
       legs.push(pts);
-      ends.push(target);
+      if (apart && side < 0) {
+        for (const [i, j] of leg) for (let dj = -6; dj <= 6; dj++) for (let di = -6; di <= 6; di++) {
+          if (i + di >= 0 && j + dj >= 0 && i + di < n && j + dj < n) cost[(j + dj) * n + i + di] = Infinity;
+        }
+      }
     }
     if (legs.length < 2) continue;
-    // Edge A -> straight run -> edge B, smoothed; the straight run's points pinned.
+    // Edge A -> straight run -> edge B, smoothed.
     const run: P2[] = [];
     for (let s = -MW.straight; s <= MW.straight + 0.1; s += 10) run.push([I[0] + m[0] * s, I[1] + m[1] * s]);
     let path = [...legs[0].slice().reverse(), ...run.slice(1, -1), ...legs[1]];
     path = smoothPath(path, run);
-    // Re-straighten the run (the relaxation pulls its neighbours) and find its indices.
-    let i0 = 0;
-    let bd = Infinity;
-    path.forEach((p, i) => {
-      const d = Math.hypot(p[0] - run[0][0], p[1] - run[0][1]);
-      if (d < bd) {
-        bd = d;
-        i0 = i;
-      }
-    });
-    const i1 = Math.min(path.length - 1, i0 + run.length - 1);
-    for (let i = i0; i <= i1; i++) path[i] = run[Math.min(run.length - 1, i - i0)];
-    // Beyond the map edges: straight on into the haze.
+    // The run itself laid exactly straight, each leg eased into it on a wide curve (a leg may set off at
+    // any angle to the run).
+    const nearest = (q: P2) => {
+      let bi = 0;
+      let bd = Infinity;
+      path.forEach((p, i) => {
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (d < bd) {
+          bd = d;
+          bi = i;
+        }
+      });
+      return bi;
+    };
+    const open = (p: P2) => {
+      const [i, j] = cellOf(p);
+      return Number.isFinite(baseCost[j * n + i]);
+    };
+    const legA = easeIn(path.slice(0, nearest(run[0])).reverse(), run[0], [-m[0], -m[1]], open).reverse();
+    const legB = easeIn(path.slice(nearest(run[run.length - 1]) + 1), run[run.length - 1], m, open);
+    path = [...legA, ...run, ...legB];
+    const i0 = legA.length;
+    const i1 = i0 + run.length - 1;
+    // Beyond the map edges: on into the haze, bending to leave the edge behind rather than run along it.
     const extend = (p: P2[], atStart: boolean) => {
       const a = atStart ? p[0] : p[p.length - 1];
       const b = atStart ? p[5] : p[p.length - 6];
-      const d = norm([a[0] - b[0], a[1] - b[1]]);
+      let d = norm([a[0] - b[0], a[1] - b[1]]);
+      const out: P2 = Math.abs(a[0]) > Math.abs(a[1]) ? [Math.sign(a[0]), 0] : [0, Math.sign(a[1])];
       const add: P2[] = [];
-      for (let s = 10; s <= 1500; s += 10) add.push([a[0] + d[0] * s, a[1] + d[1] * s]);
+      let q = a;
+      for (let s = 10; s <= 1500; s += 10) {
+        if (d[0] * out[0] + d[1] * out[1] < 0.9) {
+          const side = Math.sign(d[0] * out[1] - d[1] * out[0]) || 1;
+          const c = DM.cos(0.09);
+          const t = DM.sin(0.09) * side;
+          d = norm([d[0] * c - d[1] * t, d[0] * t + d[1] * c]);
+        }
+        q = [q[0] + d[0] * 10, q[1] + d[1] * 10];
+        add.push(q);
+      }
       return add;
     };
     const pre = extend(path, true).reverse();
@@ -313,6 +344,7 @@ export function finishMotorway(map: TerrainMap, plan: MotorwayPlan, roads: Road[
     liftAround(y, cum, c.s, c.y + MW.over, 26);
     overs.push(c.s);
   }
+  clearHorizon(map, path, y, MW.half + 2, 0.6);
   gradeUp(y, cum, 0.035);
   const bridge = path.map((_, i) => y[i] - ground[i] > 3 || overs.some((s) => Math.abs(s - cum[i]) < 30));
   const pts: MPt[] = path.map(([x, z], i) => ({ x, y: y[i], z }));
@@ -439,10 +471,16 @@ export function finishMotorway(map: TerrainMap, plan: MotorwayPlan, roads: Road[
     }
   };
   fill(I[0], I[1], yI, 215, 260);
-  path.forEach(([x, z], i) => {
-    if (!inMap([x, z]) || bridge[i]) return;
-    fill(x, z, y[i], MW.half + 2, MW.half + 8 + Math.min(30, Math.abs(ground[i] - y[i]) * 2.2));
-  });
+  for (let i = 0; i < pts.length; i++) {
+    if (bridge[i]) continue;
+    let j = i;
+    while (j + 1 < pts.length && !bridge[j + 1]) j++;
+    gradeStrip(map, pts.slice(i, j + 1), MW.half + 2, 0.15, (k) => MW.half + 8 + Math.min(30, Math.abs(ground[i + k] - y[i + k]) * 2.2));
+    i = j;
+  }
+  // The crossed highway's ends, which were moved and raised to meet the interchange.
+  gradeStrip(map, before.slice(-18), link.width / 2 + 1.5, 0.1, () => link.width / 2 + 18);
+  gradeStrip(map, after.slice(0, 18), link.width / 2 + 1.5, 0.1, () => link.width / 2 + 18);
   // Trees cleared off the corridor and the interchange.
   const T = map.trees;
   const keep: number[] = [];
@@ -456,6 +494,134 @@ export function finishMotorway(map: TerrainMap, plan: MotorwayPlan, roads: Road[
   map.trees = new Float32Array(keep);
 
   return { pts, bridge, interchange: { x: I[0], y: yI, z: I[1], u: m, v: h, cross, ramps } };
+}
+
+/**
+ * Join a leg (its points leading away from the interchange) to the end of the straight run on a curve:
+ * off along `dir`, then bending to meet the leg further out. The gentlest join over open ground wins.
+ */
+function easeIn(leg: P2[], end: P2, dir: P2, open: (p: P2) => boolean): P2[] {
+  let best: P2[] = leg;
+  let bestTurn = Infinity;
+  for (let k = 8; k <= 48 && k + 3 < leg.length; k += 4) {
+    const Q = leg[k];
+    const t = norm([leg[k + 3][0] - leg[k - 3][0], leg[k + 3][1] - leg[k - 3][1]]);
+    const D = Math.hypot(Q[0] - end[0], Q[1] - end[1]);
+    for (const w of [0.35, 0.5, 0.65]) {
+      const A: P2 = [end[0] + dir[0] * D * w, end[1] + dir[1] * D * w];
+      const B: P2 = [Q[0] - t[0] * D * w, Q[1] - t[1] * D * w];
+      const fine: P2[] = [];
+      for (let q = 0; q <= 120; q++) {
+        const f = q / 120;
+        const g = 1 - f;
+        const c0 = g * g * g;
+        const c1 = 3 * g * g * f;
+        const c2 = 3 * g * f * f;
+        const c3 = f * f * f;
+        fine.push([c0 * end[0] + c1 * A[0] + c2 * B[0] + c3 * Q[0], c0 * end[1] + c1 * A[1] + c2 * B[1] + c3 * Q[1]]);
+      }
+      // Even ~10 m steps.
+      const cum = cumOf(fine);
+      const len = cum[cum.length - 1];
+      const steps = Math.max(2, Math.round(len / 10));
+      const join: P2[] = [];
+      let h = 1;
+      for (let q = 1; q < steps; q++) {
+        const s = (len * q) / steps;
+        while (h < cum.length - 1 && cum[h] < s) h++;
+        const f = (s - cum[h - 1]) / Math.max(1e-6, cum[h] - cum[h - 1]);
+        join.push([fine[h - 1][0] + (fine[h][0] - fine[h - 1][0]) * f, fine[h - 1][1] + (fine[h][1] - fine[h - 1][1]) * f]);
+      }
+      if (!join.every(open)) continue;
+      const all: P2[] = [[end[0] - dir[0] * 10, end[1] - dir[1] * 10], end, ...join, ...leg.slice(k, k + 4)];
+      let turn = 0;
+      for (let q = 1; q + 1 < all.length; q++) {
+        const u = norm([all[q][0] - all[q - 1][0], all[q][1] - all[q - 1][1]]);
+        const v = norm([all[q + 1][0] - all[q][0], all[q + 1][1] - all[q][1]]);
+        turn = Math.max(turn, 1 - (u[0] * v[0] + u[1] * v[1]));
+      }
+      if (turn < bestTurn - 1e-6) {
+        bestTurn = turn;
+        best = [...join, ...leg.slice(k)];
+      }
+    }
+  }
+  return best;
+}
+
+/** Visit the map samples within `reach` of a polyline: each one's nearest point on it (distance, height there, segment). */
+function nearLine(map: TerrainMap, pts: MPt[], reach: number, fn: (k: number, d: number, y: number, seg: number) => void): void {
+  const { cell, res } = map;
+  const half = map.size / 2;
+  const best = new Map<number, [number, number, number]>();
+  for (let s = 0; s + 1 < pts.length; s++) {
+    const a = pts[s];
+    const b = pts[s + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const l2 = dx * dx + dz * dz || 1;
+    const i0 = Math.max(0, Math.ceil((Math.min(a.x, b.x) - reach + half) / cell));
+    const i1 = Math.min(res - 1, Math.floor((Math.max(a.x, b.x) + reach + half) / cell));
+    const j0 = Math.max(0, Math.ceil((Math.min(a.z, b.z) - reach + half) / cell));
+    const j1 = Math.min(res - 1, Math.floor((Math.max(a.z, b.z) + reach + half) / cell));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const x = -half + i * cell;
+        const z = -half + j * cell;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / l2));
+        const d = Math.hypot(x - a.x - dx * t, z - a.z - dz * t);
+        if (d > reach) continue;
+        const k = j * res + i;
+        const q = best.get(k);
+        if (!q || d < q[0]) best.set(k, [d, a.y + (b.y - a.y) * t, s]);
+      }
+    }
+  }
+  for (const [k, [d, y, s]] of best) fn(k, d, y, s);
+}
+
+/** Cut and fill to a road: flat under it (`hw`), easing back to the ground at `reachAt(i)`. Each sample is set once, from the nearest point. */
+function gradeStrip(map: TerrainMap, pts: MPt[], hw: number, drop: number, reachAt: (i: number) => number): void {
+  if (pts.length < 2) return;
+  let most = 0;
+  for (let i = 0; i < pts.length; i++) most = Math.max(most, reachAt(i));
+  nearLine(map, pts, most, (k, d, y, s) => {
+    const t = y - drop;
+    map.heights[k] = t + (map.heights[k] - t) * smoothstep(hw, Math.max(hw + 1, reachAt(s)), d);
+  });
+}
+
+/**
+ * The last word on the ground under the motorway, its ramps and crossroad, the highways and the railway:
+ * no higher than the road or track bed, whatever was graded near it since. The ceilings stay on the map (`cap`) for the coarse
+ * terrain levels, whose large triangles would otherwise cut through the road.
+ */
+export function capGround(map: TerrainMap, mw: Motorway | null, rail: Railway | null): void {
+  const cap = new Float32Array(map.res * map.res).fill(Infinity);
+  const margin = map.cell * Math.SQRT2 + 0.5;
+  // In short pieces, so that where two stretches run close together the lower one counts.
+  const under = (pts: MPt[], hw: number, drop: number) => {
+    for (let i = 0; i + 1 < pts.length; i += 12) nearLine(map, pts.slice(i, i + 13), hw + margin, (k, _d, y) => {
+      cap[k] = Math.min(cap[k], y - drop);
+    });
+  };
+  if (mw) {
+    under(mw.pts, MW.half, 0.3);
+    under(mw.interchange.cross, MW.crossHw, 0.3);
+    for (const r of mw.interchange.ramps) under(r, MW.rampHw, 0.3);
+  }
+  for (const l of map.links) if (l.kind === 'highway') under(l.pts, l.width / 2, 0.08);
+  if (rail) {
+    for (let i = 0; i < rail.line.length; i++) {
+      if (rail.deck[i] !== 'ground') continue;
+      let j = i;
+      while (j + 1 < rail.line.length && rail.deck[j + 1] === 'ground') j++;
+      under(rail.line.slice(i, j + 1), 4.5, RAIL_TOP + 0.4);
+      i = j;
+    }
+  }
+  for (let k = 0; k < cap.length; k++) if (map.heights[k] > cap[k]) map.heights[k] = cap[k];
+  map.cap = cap;
 }
 
 function norm(v: P2): P2 {

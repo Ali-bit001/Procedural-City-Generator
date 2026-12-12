@@ -31,7 +31,7 @@ import { makeCityPlan, perimeter, pickPlan as pickPlanType, ring, wander, type C
 import type { Crane, PortLand, Ship } from './portMesh';
 import { AIRPORT, type Airport } from './airportMesh';
 import { routeRailway, type Railway } from './railway';
-import { MW, finishMotorway, planMotorway, type Motorway } from './motorway';
+import { MW, capGround, finishMotorway, planMotorway, type Motorway } from './motorway';
 import { RoadGraph, centroid, clipToPoly, inPoly, inset, polyArea, quadsOverlap, simplify, type P2, type Rect4 } from './graph';
 import * as DM from '../core/dmath';
 import { planBeaches, type Beach, type Lighthouse } from './beach';
@@ -1460,6 +1460,8 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     labels.push({ text: s.name, sub: s.kind === 'city' ? 'City' : s.kind === 'town' ? 'Town' : 'Island district', x: s.x, y: Math.max(0, hAt(s.x, s.z)) + 160, z: s.z, kind: 'site' });
   }
   // ---- 7. Beaches and lighthouses on the sand left free.
+  // The ground stays under the motorway, the highways and the railway, whatever was graded near them.
+  capGround(map, motorway, railway);
   const { beaches, lighthouses } = planBeaches({ map, rng: new RNG(hashSeed(seed, 0xbeac)), roads, lots, pads, portLand, railway, motorway, labels });
   return { plan: planInfo, blocks: blockList, port: { cranes, ships, land: portLand }, airport, railway, motorway, bridgeRoad, lots, roads, nodes, pads, labels, trees: extraTrees, beaches, lighthouses, ms: performance.now() - t0 };
 }

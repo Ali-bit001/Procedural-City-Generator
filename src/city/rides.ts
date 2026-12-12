@@ -469,22 +469,45 @@ export function pirateShip(S: MeshBuilder, P: Parts, f: RideFrame, color: string
   P.define('ship', (L, T) => {
     // Pivot at the origin; the hull below. Length along x.
     const hull = col('#7a4a2a');
-    const yb = -PIV + 1.4;
-    L.box('solid', -6, yb, -1.9, 6, yb + 1.6, 1.9, hull);
-    L.box('solid', -7.2, yb + 0.8, -1.6, -6, yb + 3.0, 1.6, hull);
-    L.box('solid', 6, yb + 0.8, -1.6, 7.2, yb + 3.0, 1.6, hull);
-    T.box('solid', -7.25, yb + 2.6, -1.65, 7.25, yb + 2.9, 1.65, WHITE);
-    T.box('solid', -6, yb + 1.5, -1.95, 6, yb + 1.8, 1.95, WHITE);
-    L.box('solid', 7.2, yb + 2.2, -0.3, 8.6, yb + 2.5, 0.3, hull);
+    // The keel follows an arc about the pivot, so the ship clears the platform by the same gap all the
+    // way through its swing.
+    const KR = PIV - 1.1;
+    const yb = -KR;
+    const keel = (x: number) => -Math.sqrt(KR * KR - x * x);
+    const top = (x: number) => yb + 1.6 + 1.6 * (x / 7.2) ** 2;
+    const wide = (x: number) => 1.9 - 1.1 * (x / 7.2) ** 4;
+    const HN = 12;
+    for (let k = 0; k < HN; k++) {
+      const x0 = -7.2 + (14.4 * k) / HN;
+      const x1 = -7.2 + (14.4 * (k + 1)) / HN;
+      const [w0, w1] = [wide(x0), wide(x1)];
+      L.poly('solid', [[x0, keel(x0), -w0 * 0.6], [x1, keel(x1), -w1 * 0.6], [x1, keel(x1), w1 * 0.6], [x0, keel(x0), w0 * 0.6]], hull, [0, -1, 0]);
+      L.poly('solid', [[x0, top(x0), -w0], [x0, top(x0), w0], [x1, top(x1), w1], [x1, top(x1), -w1]], col('#a9743f'), [0, 1, 0]);
+      for (const z of [-1, 1]) {
+        L.poly('solid', [[x0, keel(x0), z * w0 * 0.6], [x1, keel(x1), z * w1 * 0.6], [x1, top(x1), z * w1], [x0, top(x0), z * w0]], hull, [0, -0.2, z]);
+        // Gunwale: a bulwark in the ride's colour above the deck.
+        const g = 0.55;
+        T.poly('solid', [[x0, top(x0), z * w0], [x1, top(x1), z * w1], [x1, top(x1) + g, z * w1], [x0, top(x0) + g, z * w0]], WHITE, [0, 0, z]);
+        T.poly('solid', [[x0, top(x0), z * (w0 - 0.12)], [x1, top(x1), z * (w1 - 0.12)], [x1, top(x1) + g, z * (w1 - 0.12)], [x0, top(x0) + g, z * (w0 - 0.12)]], WHITE, [0, 0, -z]);
+        T.poly('solid', [[x0, top(x0) + g, z * (w0 - 0.12)], [x1, top(x1) + g, z * (w1 - 0.12)], [x1, top(x1) + g, z * w1], [x0, top(x0) + g, z * w0]], WHITE, [0, 1, 0]);
+      }
+    }
+    for (const e of [-1, 1]) {
+      const w = wide(7.2);
+      L.poly('solid', [[e * 7.2, keel(7.2), -w * 0.6], [e * 7.2, keel(7.2), w * 0.6], [e * 7.2, top(7.2) + 0.55, w], [e * 7.2, top(7.2) + 0.55, -w]], hull, [e, 0, 0]);
+    }
+    // Bowsprit, raised so that it stays inside the keel's arc.
+    L.beam('solid', [7.1, yb + 3.4, 0], [8.8, yb + 4.6, 0], 0.28, hull);
     for (let x = -4.8; x <= 4.8; x += 1.6) {
-      L.box('solid', x - 0.3, yb + 1.6, -1.6, x + 0.3, yb + 1.9, 1.6, col('#5a3a22'));
-      for (const z of [-1.0, 0, 1.0]) rider(L, x, yb + 1.9, z, Math.round(x * 3 + z * 7 + 20), Math.PI / 2);
+      const w = wide(x) - 0.2;
+      L.box('solid', x - 0.3, top(x) - 0.1, -w, x + 0.3, top(x) + 0.3, w, col('#5a3a22'));
+      for (const z of [-1.0, 0, 1.0]) rider(L, x, top(x) + 0.3, z, Math.round(x * 3 + z * 7 + 20), Math.PI / 2);
     }
     L.beam('solid', [0, yb + 1.6, 0], [0, yb + 8.5, 0], 0.22, hull);
     T.poly('solid', [[0.15, yb + 8, -1.4], [0.15, yb + 8, 1.4], [0.15, yb + 4, 1.6], [0.15, yb + 4, -1.6]], WHITE);
     L.poly('solid', [[0.1, yb + 8.5, 0], [0.1, yb + 8.0, 0], [1.2, yb + 8.25, 0]], DARK);
-    for (const z of [-1.8, 1.8]) for (const x of [-5, 5]) L.beam('solid', [0, 0, z * 0.9], [x, yb + 2.4, z], 0.3, col('#c9ccd1'));
-    for (let x = -6.5; x <= 6.5; x += 1.3) L.box('lamp', x - 0.08, yb + 2.9, -1.7, x + 0.08, yb + 3.05, -1.55, BULBS[Math.round(x + 7) % BULBS.length]);
+    for (const z of [-1.8, 1.8]) for (const x of [-5, 5]) L.beam('solid', [0, 0, z * 0.9], [x, top(x) + 0.4, z * 0.92], 0.3, col('#c9ccd1'));
+    for (let x = -6.5; x <= 6.5; x += 1.3) for (const z of [-1, 1]) L.box('lamp', x - 0.08, top(x) + 0.55, z * (wide(x) - 0.06) - 0.08, x + 0.08, top(x) + 0.7, z * (wide(x) - 0.06) + 0.08, BULBS[Math.round(x + 7) % BULBS.length]);
   });
   const ship = P.add('ship', color);
   const base = frameMatrix(f);

@@ -12,6 +12,7 @@ import type { CityMaterials } from '../render/materials';
 import { heightAt, type Link, type TerrainMap } from '../terrain/generate';
 import type { Road } from './layout';
 import { MW, type MPt, type Motorway } from './motorway';
+import { horizonAt } from './railway';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
@@ -45,7 +46,7 @@ interface RibbonOpts {
 export function buildMotorway(mw: Motorway, mats: CityMaterials, map: TerrainMap, roads: Road[], links: Link[]): THREE.Group {
   const root = new THREE.Group();
   const half = map.size / 2;
-  const ground = (x: number, z: number) => (Math.abs(x) < half - 1 && Math.abs(z) < half - 1 ? heightAt(map, x, z) : -Infinity);
+  const ground = (x: number, z: number) => (Math.abs(x) < half - 1 && Math.abs(z) < half - 1 ? heightAt(map, x, z) : horizonAt(map, x, z));
   // Roads underneath (for pier placement): roads, highways, and the motorway itself for the ramps and overpass.
   const segs: { ax: number; az: number; bx: number; bz: number; hw: number; tag: string }[] = roads.filter((r) => !r.rail).map((r) => ({ ax: r.ax, az: r.az, bx: r.bx, bz: r.bz, hw: r.hw + 1.5, tag: 'road' }));
   for (const l of links) {

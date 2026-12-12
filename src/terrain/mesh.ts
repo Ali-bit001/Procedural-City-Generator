@@ -156,6 +156,13 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
               }
             }
             if (wet) y = lo;
+            // Under a road anywhere in the triangles round this vertex: below that road, and deeper the
+            // coarser the level (it is seen from further off, where the depth buffer separates less).
+            if (map.cap) {
+              for (let jj = Math.max(0, j - step); jj <= Math.min(res - 1, j + step); jj++) {
+                for (let ii = Math.max(0, i - step); ii <= Math.min(res - 1, i + step); ii++) y = Math.min(y, map.cap[jj * res + ii] - 0.15 * step);
+              }
+            }
           }
           pos.push(X(i), y - drop, X(j));
           cols.push(colors[k * 3], colors[k * 3 + 1], colors[k * 3 + 2]);

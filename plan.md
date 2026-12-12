@@ -999,6 +999,21 @@ The user asked for beaches (lighthouses, attractions, sports and so on) and amus
   - Headless builds on seeds 1000, 7, 1411, 1, 4151, 2 and 2644: every seed has a theme park with 6–7 rides, a pier with 3 rides, 48–72 boats and 1,600–3,700 people.
   - Screenshots of the beach (two seeds), volleyball, beach bar, pier (two seeds), theme park (day and night), coaster and lighthouse at night.
 
+## Fixes: motorway gaps, jet bridges, the pirate ship (done)
+
+The user's feedback: some boarding bridges aren't connected to the terminal, the pirate ship swings below the ground, and the motorway is missing parts on seed 1.
+
+- **Motorway** (the road was all there, but hidden or broken up in places):
+  - **Grass over the road:** each 10 m step of grading raised the ground its neighbour had just flattened. `gradeStrip` now sets each terrain sample once, from the nearest point of the road.
+  - **Coarse terrain:** the distant terrain levels cut through the road with their large triangles. `capGround` (last step of the layout) stores the highest the ground may be under the motorway, ramps, crossroad, highways and railway (`map.cap`). Every level stays below it, deeper the coarser it is.
+  - **Past the map edge:** the horizon ground covered the motorway and the railway (by up to 5.9 m). `horizonAt` now matches the rendered triangles, and `clearHorizon` lifts both lines over them.
+  - **Flicker from high up:** the depth buffer couldn't separate road and ground from 2 km away. The near plane now moves out as the camera climbs.
+  - **Interchange:** the crossroad's ends are graded where they meet the highway (there was a gap on each side), and the motorway joins its straight run on a wide curve (it used to turn by 45-90 degrees in one step).
+  - **Route:** it keeps off the map's border, and its two halves stay at least 150 m apart (on seeds 3, 6 and 8 they ran on top of each other).
+- **Jet bridges:** the terminal was 440 m long, but the outermost stands' bridges dock 231 m and 249 m from its middle. It is now 516 m long, with the roof, departures deck, canopy and ramps to match.
+- **Pirate ship:** the flat hull's ends reached further from the pivot than its middle, down through the platform. The keel now follows an arc about the pivot, so the gap to the platform (0.5 m) is the same all the way through the swing.
+- **Checked:** on 13 seeds (1-9, 1000, 1411, 4151, 2644) no point of the motorway, ramps, crossroad or highways lies under the rendered terrain at any detail level. Seed 1 traffic run: no overlaps. Screenshots of seed 1.
+
 ## Next
 - Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
 - Check the toy trees and the new toy aircraft on screen on a real GPU.
