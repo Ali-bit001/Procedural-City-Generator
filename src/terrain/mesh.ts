@@ -7,9 +7,10 @@
  *   - instanced trees (broadleaf / conifer / palm), one draw call per kind
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BRIDGE, heightAt, ZONE, type LinkPoint, type TerrainMap } from './generate';
 import { Noise2D, smoothstep } from './noise';
+import { showFirst } from '../render/view';
 
 const C = (hex: string) => new THREE.Color(hex);
 const SAND = C('#e6d5a2');
@@ -91,6 +92,8 @@ export interface TerrainScene {
   water: THREE.Group;
   infra: THREE.Group;
   trees: THREE.Group;
+  /** Re-sort the trees into near and far ones when the camera has moved far enough; true if it did. */
+  updateTrees(camera: THREE.Vector3): boolean;
   /** Per-sample colours (also used for the minimap). */
   colors: Float32Array;
   ms: number;
@@ -125,6 +128,17 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
 
   const root = new THREE.Group();
   const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0 });
+  // Skirts lie behind the ground they hang from (as polygonOffset would do, but in the same draw call).
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aSkirt;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+if (aSkirt > 0.5) {
+  vec4 away = projectionMatrix * vec4(mvPosition.xyz * 1.0008, 1.0);
+  gl_Position.z = away.z / away.w * gl_Position.w;
+}`);
+  };
+  terrainMat.customProgramCacheKey = () => 'terrain-skirt';
   const skirtMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
   const cells = res - 1;
   const CH = 64;
@@ -186,9 +200,10 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
             const pa = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]];
             const pb = [pos[bq * 3], pos[bq * 3 + 1], pos[bq * 3 + 2]];
             const s0 = pos.length / 3;
-            pos.push(pa[0], pa[1] - dropAt(pa[1]), pa[2], pb[0], pb[1] - dropAt(pb[1]), pb[2]);
-            cols.push(cols[a * 3], cols[a * 3 + 1], cols[a * 3 + 2], cols[bq * 3], cols[bq * 3 + 1], cols[bq * 3 + 2]);
-            skirt.push(a, s0, bq, bq, s0, s0 + 1, a, bq, s0, bq, s0 + 1, s0);
+            pos.push(...pa, ...pb, pa[0], pa[1] - dropAt(pa[1]), pa[2], pb[0], pb[1] - dropAt(pb[1]), pb[2]);
+            for (const v of [a, bq, a, bq]) cols.push(cols[v * 3], cols[v * 3 + 1], cols[v * 3 + 2]);
+            const [t0, t1, b0, b1] = [s0, s0 + 1, s0 + 2, s0 + 3];
+            skirt.push(t0, b0, t1, t1, b0, b1, t0, t1, b0, t1, b1, b0);
           }
         };
         edge(Array.from({ length: row }, (_, a) => a), cj === 0);
@@ -198,12 +213,12 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
         g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+        const top = row * row;
+        g.setAttribute('aSkirt', new THREE.BufferAttribute(Uint8Array.from({ length: pos.length / 3 }, (_, v) => (v < top ? 0 : 1)), 1));
         g.setIndex([...index, ...skirt]);
-        g.addGroup(0, index.length, 0);
-        g.addGroup(index.length, skirt.length, 1);
         g.computeVertexNormals();
         g.computeBoundingSphere();
-        const mesh = new THREE.Mesh(g, [terrainMat, skirtMat]);
+        const mesh = new THREE.Mesh(g, terrainMat);
         mesh.visible = step === 4;
         root.add(mesh);
         return mesh;
@@ -341,32 +356,15 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
     mergeGeometries([trunk(1.6, 0.22), paint(new THREE.ConeGeometry(1.9, 6.5, 6).translate(0, 4.6, 0), '#ffffff')]),
     mergeGeometries([trunk(6.5, 0.22), ...[0, 1, 2, 3, 4].map((q) => paint(new THREE.BoxGeometry(0.5, 0.12, 3.2).translate(0, 6.5, 1.5).rotateX(0.35).rotateY((q / 5) * Math.PI * 2), '#ffffff'))]),
   ];
+  // From further off: the same outlines in a third of the triangles.
+  const far = [
+    mergeGeometries([paint(new THREE.ConeGeometry(0.3, 4, 3, 1, true).translate(0, 2, 0), '#6b4a33'), paint(new THREE.OctahedronGeometry(2.35, 0).scale(1, 0.9, 1).translate(0, 3.9, 0), '#ffffff')]),
+    mergeGeometries([paint(new THREE.ConeGeometry(0.3, 3, 3, 1, true).translate(0, 1.5, 0), '#6b4a33'), paint(new THREE.ConeGeometry(1.9, 6.5, 4, 1, true).translate(0, 4.6, 0), '#ffffff')]),
+    mergeGeometries([paint(new THREE.ConeGeometry(0.3, 8, 3, 1, true).translate(0, 4, 0), '#6b4a33'), ...[0, 1, 2, 3, 4].map((q) => paint(new THREE.PlaneGeometry(0.6, 3.2).rotateX(-Math.PI / 2).translate(0, 6.5, 1.5).rotateX(0.35).rotateY((q / 5) * Math.PI * 2), '#ffffff'))]),
+  ];
   // Foliage parts get tinted per instance; trunks stay brown because their vertex colour multiplies a near-white tint.
-  const T = map.trees;
-  const counts = [0, 0, 0];
-  for (let q = 0; q < T.length; q += 5) counts[T[q + 4]]++;
   const greens = [['#4f8a3a', '#5f9a45', '#3f7a35', '#6f9a3a'], ['#2f5f3a', '#3a6b40', '#2a5233'], ['#4f8a3a', '#5f9a45']];
-  kinds.forEach((g, kind) => {
-    if (!counts[kind]) return;
-    const mesh = new THREE.InstancedMesh(g, treeMat, counts[kind]);
-    const m4 = new THREE.Matrix4();
-    const q4 = new THREE.Quaternion();
-    let n = 0;
-    for (let q = 0; q < T.length; q += 5) {
-      if (T[q + 4] !== kind) continue;
-      const s = T[q + 3];
-      q4.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (T[q] * 0.37 + T[q + 2] * 0.71) % (Math.PI * 2));
-      m4.compose(new THREE.Vector3(T[q], T[q + 1] - 0.2, T[q + 2]), q4, new THREE.Vector3(s, s, s));
-      mesh.setMatrixAt(n, m4);
-      const pal = greens[kind];
-      mesh.setColorAt(n, C(pal[Math.floor(((T[q] * 13.7 + T[q + 2] * 7.1) % pal.length + pal.length) % pal.length)]));
-      n++;
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    trees.add(mesh);
-  });
+  const updateTrees = plantForest(map.trees, trees, treeMat, kinds.map(shareCorners), far.map(shareCorners), greens);
   root.add(trees);
 
   return {
@@ -375,6 +373,7 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
     water,
     infra,
     trees,
+    updateTrees,
     colors,
     ms: performance.now() - t0,
     dispose() {
@@ -389,6 +388,65 @@ export function buildTerrainScene(map: TerrainMap): TerrainScene {
       bridgeMat.dispose();
       treeMat.dispose();
     },
+  };
+}
+
+/** Flat-shaded geometry needs no normals, so corners in the same place can be one vertex. */
+function shareCorners(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  return mergeVertices(g);
+}
+
+/** How far off trees are drawn in full. */
+const TREE_NEAR = 420;
+
+/**
+ * The forest ([x, y, z, scale, kind] per tree): per kind, one instanced mesh of full trees near the camera
+ * and one of simple ones beyond. Returns the function that re-sorts them as the camera moves.
+ */
+function plantForest(T: Float32Array, root: THREE.Group, mat: THREE.Material, near: THREE.BufferGeometry[], far: THREE.BufferGeometry[], greens: string[][]): (cam: THREE.Vector3) => boolean {
+  const m4 = new THREE.Matrix4();
+  const q4 = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const sets = near.map((_, kind) => {
+    const at: number[] = [];
+    for (let q = 0; q < T.length; q += 5) if (T[q + 4] === kind) at.push(q);
+    const matrices = new Float32Array(at.length * 16);
+    const tints = new Float32Array(at.length * 3);
+    const pal = greens[kind].map(C);
+    at.forEach((q, i) => {
+      const s = T[q + 3];
+      q4.setFromAxisAngle(up, (T[q] * 0.37 + T[q + 2] * 0.71) % (Math.PI * 2));
+      m4.compose(new THREE.Vector3(T[q], T[q + 1] - 0.2, T[q + 2]), q4, new THREE.Vector3(s, s, s)).toArray(matrices, i * 16);
+      pal[Math.floor(((T[q] * 13.7 + T[q + 2] * 7.1) % pal.length + pal.length) % pal.length)].toArray(tints, i * 3);
+    });
+    const meshes = [near[kind], far[kind]].map((g) => {
+      const im = new THREE.InstancedMesh(g, mat, Math.max(1, at.length));
+      im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, at.length) * 3), 3);
+      im.frustumCulled = false;
+      im.visible = false;
+      root.add(im);
+      return im;
+    });
+    return { at, matrices, tints, meshes };
+  });
+  const last = new THREE.Vector3(Infinity, 0, 0);
+  return (cam) => {
+    if (cam.distanceToSquared(last) < 60 * 60) return false;
+    last.copy(cam);
+    for (const { at, matrices, tints, meshes } of sets) {
+      const n = [0, 0];
+      at.forEach((q, i) => {
+        const d = (T[q] - cam.x) ** 2 + (T[q + 1] - cam.y) ** 2 + (T[q + 2] - cam.z) ** 2;
+        const k = d < TREE_NEAR * TREE_NEAR ? 0 : 1;
+        const to = n[k]++;
+        (meshes[k].instanceMatrix.array as Float32Array).set(matrices.subarray(i * 16, i * 16 + 16), to * 16);
+        (meshes[k].instanceColor!.array as Float32Array).set(tints.subarray(i * 3, i * 3 + 3), to * 3);
+      });
+      meshes.forEach((im, k) => showFirst(im, n[k]));
+    }
+    return true;
   };
 }
 
@@ -582,7 +640,7 @@ function bridgeGeometry(map: TerrainMap, pts: LinkPoint[], width: number, seed: 
 
 /** Pick each chunk's detail level from the camera distance; returns true when anything changed. */
 export function updateTerrainLod(scene: TerrainScene, camera: THREE.Vector3, near = 750, far = 2600): boolean {
-  let changed = false;
+  let changed = scene.updateTrees(camera);
   for (const c of scene.chunks) {
     const d = Math.max(0, camera.distanceTo(c.center) - c.radius);
     const lod = d < near ? 0 : d < far ? 1 : 2;

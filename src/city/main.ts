@@ -21,7 +21,7 @@ import { generateCity, type CityLayout } from './layout';
 import { buildStreets, type StreetScene } from './streetMesh';
 import { CityChunks } from './cityChunks';
 import { buildPort } from './portMesh';
-import { buildAirport } from './airportMesh';
+import { buildAirport, type Detail } from './airportMesh';
 import { buildRailway } from './railMesh';
 import { buildMotorway } from './motorwayMesh';
 import { TrainFleet } from './trains';
@@ -33,6 +33,7 @@ import { Drive } from './drive';
 import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { setVisualStyle, type VisualStyle } from '../render/visualStyle';
 import { ToyForest } from '../render/toyForest';
+import { View } from '../render/view';
 import { PLAN_NAMES, PLAN_TYPES } from './plans';
 import { drawZoningMap, zoningLegend } from './zoningMap';
 
@@ -51,6 +52,12 @@ renderer.shadowMap.autoUpdate = false;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.info.autoReset = false;
+// Draw by material, and within one by kind of mesh: three.js looks the shader up again each time a
+// material goes from, say, a plain mesh to an instanced one, which costs more than the draw itself.
+const meshKind = (o: THREE.Object3D, g: THREE.BufferGeometry) =>
+  (o instanceof THREE.InstancedMesh ? (o.instanceColor ? 2 : 1) : 0) + (o.receiveShadow ? 4 : 0) + (g.attributes.color?.itemSize === 4 ? 8 : 0);
+renderer.setOpaqueSort((a, b) =>
+  a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || a.material.id - b.material.id || meshKind(a.object, a.geometry!) - meshKind(b.object, b.geometry!) || a.z - b.z || a.id - b.id);
 document.getElementById('app')!.appendChild(renderer.domElement);
 
 const labelRenderer = new CSS2DRenderer();
@@ -91,6 +98,10 @@ const helis = new HelicopterFleet();
 const trains = new TrainFleet();
 const air = new AirTraffic();
 const traffic = new TrafficSystem();
+/** What the camera sees, for the crowds. */
+const inView = new View();
+/** Parts of the port, airport... that change with distance. */
+let details: Detail[] = [];
 let terrainLodStale = true;
 const life = new CityLife();
 const leisure = new Leisure();
@@ -374,6 +385,7 @@ function regenerate(): void {
       extras.add(buildRailway(layout.railway, mats, map, layout.roads, map.links));
       trains.build(layout.railway, mats, params.seed);
     } else trains.dispose();
+    details = extras.children.flatMap((g) => (g.userData.details as Detail[] | undefined) ?? []);
     scene.add(extras);
     setTreeStyle(params.treeStyle);
     chunks = new CityChunks(mats, layout.lots, DETAILS);
@@ -975,28 +987,38 @@ renderer.setAnimationLoop((time: number) => {
   if (streetScene && (moving || needsRender)) {
     const cam = new THREE.Vector3(camera.position.x, 0, camera.position.z);
     for (const f of streetScene.furniture) f.group.visible = f.centre.distanceTo(cam) < (drive.active ? 340 : 520);
+    for (const d of details) {
+      d.near.visible = d.centre.distanceTo(camera.position) < d.dist;
+      d.far.visible = !d.near.visible;
+    }
   }
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
   if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds + life.count + leisure.count > 0) {
     anim.update(dt);
-    if (params.life) life.update(dt, camera.position);
-    if (params.leisure) leisure.update(dt, camera.position);
+    inView.set(camera);
+    if (params.life) life.update(dt, camera.position, inView);
+    if (params.leisure) leisure.update(dt, camera.position, inView);
     helis.update(dt);
     trains.update(dt);
     air.update(dt);
-    // Street life at up to 30 updates a second (it's the heaviest of the animations).
+    // Street life (the heaviest of the animations) and, with nothing else moving, the picture: up to 30
+    // times a second. What's left over counts towards the next time, so it really comes to 30.
     trafficAccum += dt;
-    if (params.traffic && trafficAccum >= 1 / 30) {
-      traffic.update(trafficAccum, camera.position);
-      trafficAccum = 0;
-    }
     animAccum += dt;
-    if (animAccum >= 1 / 30) {
-      animAccum = 0;
+    if (animAccum >= 1 / 30 - 0.002) {
+      animAccum = Math.min(1 / 30, Math.max(0, animAccum - 1 / 30));
+      if (params.traffic) traffic.update(trafficAccum, camera.position, inView);
+      trafficAccum = 0;
       needsRender = true;
     }
+  } else if (needsRender && map) {
+    // Standing still: only who's in view changes.
+    inView.set(camera);
+    if (params.life) life.update(0, camera.position, inView);
+    if (params.leisure) leisure.update(0, camera.position, inView);
+    if (params.traffic) traffic.draw(inView);
   }
   // ?follow=car|person: the camera chases the nearest car on the move (or person walking).
   if (followKind && params.traffic && !drive.active) {

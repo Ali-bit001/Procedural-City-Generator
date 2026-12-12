@@ -33,6 +33,7 @@ import type { CityLayout, CityLot } from './layout';
 import { generateCityLot } from './lots';
 import { Parts, bigWheel, bumperCars, carousel, coaster, dropTower, pirateShip, swingRide, teacups, type Ride, type RideFrame } from './rides';
 import { HAIR, PANTS, SHIRT, SKIN, personGeometries, toyPlastic, type PersonPart } from './toyPeople';
+import { showFirst, type View } from '../render/view';
 
 export interface LeisureOptions {
   layout: CityLayout;
@@ -143,7 +144,6 @@ export class Leisure {
   private map: TerrainMap | null = null;
   private time = 0;
   private night = false;
-  private nightChanged = false;
   private rand: () => number = Math.random;
 
   build(o: LeisureOptions): void {
@@ -237,7 +237,7 @@ export class Leisure {
   }
 
   /** Pose everyone in the shown groups (and hide the rest). */
-  private pose(force: boolean): void {
+  private pose(view: View): void {
     const P = this.figure;
     if (!P.head) return;
     const t = this.time;
@@ -245,13 +245,12 @@ export class Leisure {
     const part = new THREE.Matrix4();
     const rot = new THREE.Matrix4();
     const e = new THREE.Euler();
-    if (force) {
-      // Who's drawn changed: pack them into the first slots (colours too).
+    {
+      // Pack those in view into the first slots (colours too).
       this.shownList = [];
       this.people.forEach((p, i) => {
-        if (this.groups[p.g].shown && (!p.day || !this.night)) this.shownList.push(i);
+        if (this.groups[p.g].shown && (!p.day || !this.night) && view.sees(p.x, p.y, p.z, 4)) this.shownList.push(i);
       });
-      const K = this.shownList.length;
       this.shownList.forEach((pi, k) => {
         const c = this.people[pi].cols!;
         P.head!.setColorAt(k, c[0]);
@@ -262,13 +261,7 @@ export class Leisure {
           P.leg!.setColorAt(k * 2 + s, c[4]);
         }
       });
-      for (const part of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) {
-        const im = P[part]!;
-        im.count = part === 'arm' || part === 'leg' ? K * 2 : K;
-        if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      }
     }
-    const touched = this.shownList.length > 0 || force;
     this.shownList.forEach((pi, i) => {
       const p = this.people[pi];
       const ph = p.ph;
@@ -414,7 +407,8 @@ export class Leisure {
         P.arm!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.45, 1.4, 0).multiply(rot).premultiply(base));
       }
     });
-    if (touched) for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) P[k]!.instanceMatrix.needsUpdate = true;
+    const K = this.shownList.length;
+    for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) showFirst(P[k]!, k === 'arm' || k === 'leg' ? K * 2 : K);
   }
 
   /** Move the people on paths (walkers, swimmers) in the shown groups. */
@@ -1341,29 +1335,25 @@ export class Leisure {
   // ---------------------------------------------------------------- frame
 
   setNight(on: boolean): void {
-    if (on !== this.night) this.nightChanged = true;
     this.night = on;
     this.beamGroup.visible = on && this.beams.length > 0;
   }
 
-  update(dt: number, camera: THREE.Vector3): void {
+  update(dt: number, camera: THREE.Vector3, view: View): void {
     dt = Math.min(dt, 0.1);
     this.time += dt;
     const t = this.time;
     for (const R of this.rides) if (R.at.distanceTo(camera) < 2200) R.update(t, dt);
     this.moveBoats(t, camera);
-    let changed = this.nightChanged;
     for (const g of this.groups) {
       const near = Math.abs(g.c.x - camera.x) < 520 && Math.abs(g.c.z - camera.z) < 520 && camera.distanceTo(g.c) < 520;
       if (near !== g.shown) {
         g.shown = near;
-        changed = true;
       }
       if (g.shown) for (const game of g.games) game.update(t, dt);
     }
     this.movePeople(dt);
-    this.pose(changed);
-    this.nightChanged = false;
+    this.pose(view);
     for (const b of this.beams) b.rotation.y = -t * 0.7;
     this.parts.flush();
   }

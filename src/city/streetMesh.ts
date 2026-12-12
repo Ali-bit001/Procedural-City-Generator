@@ -43,8 +43,9 @@ export function buildStreets(layout: CityLayout, mats: CityMaterials, chunkSize 
   const builders = new Map<string, MeshBuilder>();
   const furnB = new Map<string, MeshBuilder>();
   const keyOf = (x: number, z: number) => `${Math.floor(x / chunkSize)},${Math.floor(z / chunkSize)}`;
+  // (The roads themselves are light, so they come in chunks twice the size: a quarter of the draw calls.)
   const at = (x: number, z: number) => {
-    const key = keyOf(x, z);
+    const key = keyOf(x / 2, z / 2);
     let b = builders.get(key);
     if (!b) builders.set(key, (b = new MeshBuilder()));
     return b;

@@ -8,6 +8,9 @@
  * Work (generating lot models, meshing them) is spread over frames: `pump` spends at most `budgetMs`
  * per call, nearest chunks first, so the page stays responsive while the city fills in. Each chunk
  * shows exactly one level: the one it wants if built, otherwise the closest built one.
+ *
+ * Where a whole block of BLOCK x BLOCK chunks shows its massing, one merged mesh per material stands in
+ * for them (the distant city is then a hundred draw calls rather than several hundred).
  */
 import * as THREE from 'three';
 import { MeshBuilder } from '../buildings/mesher/MeshBuilder';
@@ -40,12 +43,23 @@ interface Chunk {
   dist: number;
 }
 
+interface Block {
+  chunks: Chunk[];
+  /** The merged massing, and the chunk groups it was made from (stale once any of them is rebuilt). */
+  group: THREE.Group | null;
+  from: (THREE.Group | null)[];
+  on: boolean;
+}
+
 interface Job {
   chunk: Chunk;
   level: number;
   builder: MeshBuilder;
   next: number;
 }
+
+/** Chunks along each side of a block. */
+const BLOCK = 3;
 
 const MESH_OPTS = { apronDepth: SIDEWALK, streetTreeZ: -(1.6 + 0.6) };
 
@@ -56,6 +70,7 @@ export class CityChunks {
   budgetMs = 9;
   readonly lots: CityLotInstance[] = [];
   private chunks: Chunk[] = [];
+  private blocks: Block[] = [];
   private job: Job | null = null;
   private modelsLeft = 0;
   private details: DetailOptions;
@@ -88,6 +103,14 @@ export class CityChunks {
       ch.box.getCenter(ch.centre);
       this.chunks.push(ch);
     }
+    const blocks = new Map<string, Block>();
+    for (const ch of this.chunks) {
+      const key = ch.key.split(',').map((k) => Math.floor(Number(k) / BLOCK)).join(',');
+      let bl = blocks.get(key);
+      if (!bl) blocks.set(key, (bl = { chunks: [], group: null, from: [], on: false }));
+      bl.chunks.push(ch);
+    }
+    this.blocks = [...blocks.values()];
     this.modelsLeft = this.lots.length;
   }
 
@@ -148,7 +171,38 @@ export class CityChunks {
         if (this.updateShown(j.chunk)) changed = true;
       }
     }
+    if (this.updateBlocks()) changed = true;
     return changed;
+  }
+
+  /** Swap whole blocks of massing for their merged meshes and back; merges at most one block per call. */
+  private updateBlocks(): boolean {
+    let changed = false;
+    let merged = false;
+    for (const bl of this.blocks) {
+      const far = bl.chunks.every((c) => c.shown === 2);
+      if (far && !merged && (!bl.group || bl.chunks.some((c, i) => c.levels[2] !== bl.from[i]))) {
+        this.dropBlock(bl);
+        bl.from = bl.chunks.map((c) => c.levels[2]);
+        bl.group = mergeGroups(bl.from as THREE.Group[]);
+        this.root.add(bl.group);
+        merged = true;
+      }
+      const on = far && !!bl.group && bl.chunks.every((c, i) => c.levels[2] === bl.from[i]);
+      if (on !== bl.on) changed = true;
+      bl.on = on;
+      if (bl.group) bl.group.visible = on;
+      for (const c of bl.chunks) if (c.levels[2]) c.levels[2].visible = c.shown === 2 && !on;
+    }
+    return changed;
+  }
+
+  private dropBlock(bl: Block): void {
+    if (!bl.group) return;
+    bl.group.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+    bl.group.removeFromParent();
+    bl.group = null;
+    bl.from = [];
   }
 
   private toChunk(ch: Chunk): THREE.Matrix4 {
@@ -299,9 +353,72 @@ export class CityChunks {
 
   dispose(): void {
     for (const ch of this.chunks) for (let l = 0; l < 3; l++) this.disposeLevel(ch, l);
+    for (const bl of this.blocks) this.dropBlock(bl);
     this.root.clear();
     this.job = null;
   }
+}
+
+/** One group standing for several (each a translated set of indexed meshes named by their bucket). */
+function mergeGroups(groups: THREE.Group[]): THREE.Group {
+  const out = new THREE.Group();
+  const centre = new THREE.Vector3();
+  for (const g of groups) centre.addScaledVector(g.position, 1 / groups.length);
+  const byName = new Map<string, THREE.Mesh[]>();
+  for (const g of groups) {
+    for (const m of g.children as THREE.Mesh[]) {
+      const l = byName.get(m.name);
+      if (l) l.push(m);
+      else byName.set(m.name, [m]);
+    }
+  }
+  for (const [name, meshes] of byName) {
+    const verts = meshes.reduce((n, m) => n + m.geometry.getAttribute('position').count, 0);
+    const corners = meshes.reduce((n, m) => n + m.geometry.index!.count, 0);
+    const geo = new THREE.BufferGeometry();
+    for (const key of Object.keys(meshes[0].geometry.attributes)) {
+      const parts = meshes.map((m) => m.geometry.getAttribute(key) as THREE.BufferAttribute);
+      const size = parts[0].itemSize;
+      // (Colours are 16-bit, except where a chunk holds one brighter than 1: then floats for all.)
+      const mixed = parts.some((p) => p.array.constructor !== parts[0].array.constructor);
+      const Type = mixed ? Float32Array : (parts[0].array.constructor as Float32ArrayConstructor);
+      const data = new Type(verts * size);
+      let at = 0;
+      parts.forEach((p, i) => {
+        if (key === 'position') {
+          const { x, y, z } = meshes[i].parent!.position;
+          const a = p.array;
+          for (let v = 0; v < a.length; v += 3) {
+            data[at + v] = a[v] + x - centre.x;
+            data[at + v + 1] = a[v + 1] + y - centre.y;
+            data[at + v + 2] = a[v + 2] + z - centre.z;
+          }
+        } else if (mixed && p.normalized) for (let v = 0; v < p.array.length; v++) data[at + v] = p.array[v] / 65535;
+        else data.set(p.array, at);
+        at += p.array.length;
+      });
+      geo.setAttribute(key, new THREE.BufferAttribute(data, size, !mixed && parts[0].normalized));
+    }
+    const index = verts > 65535 ? new Uint32Array(corners) : new Uint16Array(corners);
+    let at = 0;
+    let base = 0;
+    for (const m of meshes) {
+      const ix = m.geometry.index!.array;
+      for (let k = 0; k < ix.length; k++) index[at + k] = ix[k] + base;
+      at += ix.length;
+      base += m.geometry.getAttribute('position').count;
+    }
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, meshes[0].material);
+    mesh.name = name;
+    mesh.receiveShadow = meshes[0].receiveShadow;
+    mesh.matrixAutoUpdate = false;
+    out.add(mesh);
+  }
+  out.position.copy(centre);
+  out.updateMatrixWorld(true);
+  return out;
 }
 
 function sane(m: HouseModel): boolean {

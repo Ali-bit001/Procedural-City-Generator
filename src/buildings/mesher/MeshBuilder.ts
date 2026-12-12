@@ -200,13 +200,7 @@ export class MeshBuilder {
     const group = new THREE.Group();
     for (const [name, b] of this.buckets) {
       if (!b.pos.length) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nor, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
-      if (b.uvm) g.setAttribute('aUvM', new THREE.Float32BufferAttribute(b.uvm, 2));
-      if (b.win) g.setAttribute('aWin', new THREE.Float32BufferAttribute(b.win, 4));
-      g.computeBoundingSphere();
+      const g = pack(b);
       const mesh = new THREE.Mesh(g, materials[name]);
       // Facade quads lie flat on walls and lamps are tiny: neither needs to cast shadows.
       mesh.castShadow = name === 'solid' || name === 'cutout' || name === 'glass';
@@ -218,6 +212,73 @@ export class MeshBuilder {
     }
     return group;
   }
+}
+
+/** How many of the latest vertices are searched for an equal one (a quad's shared corners, a cylinder's next facet). */
+const SHARE = 8;
+
+/**
+ * A bucket as a compact indexed geometry: corners shared by neighbouring triangles are stored once (4 per
+ * quad, not 6), normals take 4 bytes and colours 8, which is under half the memory the GPU reads per frame.
+ */
+function pack(b: Bucket): THREE.BufferGeometry {
+  const { pos, nor, col: rgb, uvm, win } = b;
+  const n = pos.length / 3;
+  const index = n > 65535 ? new Uint32Array(n) : new Uint16Array(n);
+  /** The source vertex of each one kept. */
+  const keep = new Uint32Array(n);
+  let m = 0;
+  let maxCol = 0;
+  for (let i = 0; i < n; i++) {
+    const a = i * 3;
+    let at = -1;
+    for (let k = m - 1; k >= 0 && k >= m - SHARE; k--) {
+      const j = keep[k];
+      const c = j * 3;
+      if (pos[a] !== pos[c] || pos[a + 1] !== pos[c + 1] || pos[a + 2] !== pos[c + 2]) continue;
+      if (nor[a] !== nor[c] || nor[a + 1] !== nor[c + 1] || nor[a + 2] !== nor[c + 2]) continue;
+      if (rgb[a] !== rgb[c] || rgb[a + 1] !== rgb[c + 1] || rgb[a + 2] !== rgb[c + 2]) continue;
+      if (uvm && (uvm[i * 2] !== uvm[j * 2] || uvm[i * 2 + 1] !== uvm[j * 2 + 1])) continue;
+      if (win && (win[i * 4] !== win[j * 4] || win[i * 4 + 1] !== win[j * 4 + 1] || win[i * 4 + 2] !== win[j * 4 + 2] || win[i * 4 + 3] !== win[j * 4 + 3])) continue;
+      at = k;
+      break;
+    }
+    if (at < 0) {
+      at = m++;
+      keep[at] = i;
+      maxCol = Math.max(maxCol, rgb[a], rgb[a + 1], rgb[a + 2]);
+    }
+    index[i] = at;
+  }
+  const P = new Float32Array(m * 3);
+  const N = new Int8Array(m * 4);
+  const C = new Uint16Array(m * 4);
+  const U = uvm ? new Float32Array(m * 2) : null;
+  const W = win ? new Float32Array(m * 4) : null;
+  // (Colours are linear and within 0..1 as a rule; if any is brighter they are all kept as floats.)
+  const F = maxCol > 1 ? new Float32Array(m * 4) : null;
+  for (let k = 0; k < m; k++) {
+    const i = keep[k];
+    for (let c = 0; c < 3; c++) {
+      P[k * 3 + c] = pos[i * 3 + c];
+      N[k * 4 + c] = Math.round(nor[i * 3 + c] * 127);
+      if (F) F[k * 4 + c] = rgb[i * 3 + c];
+      else C[k * 4 + c] = Math.round(Math.max(0, rgb[i * 3 + c]) * 65535);
+    }
+    if (F) F[k * 4 + 3] = 1;
+    else C[k * 4 + 3] = 65535;
+    if (U) for (let c = 0; c < 2; c++) U[k * 2 + c] = uvm![i * 2 + c];
+    if (W) for (let c = 0; c < 4; c++) W[k * 4 + c] = win![i * 4 + c];
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(N, 4, true));
+  g.setAttribute('color', F ? new THREE.BufferAttribute(F, 4) : new THREE.BufferAttribute(C, 4, true));
+  if (U) g.setAttribute('aUvM', new THREE.BufferAttribute(U, 2));
+  if (W) g.setAttribute('aWin', new THREE.BufferAttribute(W, 4));
+  g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.computeBoundingSphere();
+  return g;
 }
 
 /** Low-poly templates for vegetation (flat-shaded). */

@@ -15,7 +15,7 @@
  */
 import * as THREE from 'three';
 import { LocalFrame, MeshBuilder, SHAPES, col } from '../buildings/mesher/MeshBuilder';
-import { drawProp } from '../buildings/mesher/propMesher';
+import { drawProp, drawPropFar } from '../buildings/mesher/propMesher';
 import { STYLE_ID } from '../render/windowMaterial';
 import type { CityMaterials } from '../render/materials';
 import type { P2 } from './graph';
@@ -75,6 +75,15 @@ export function pickPlaneSpec(rand: () => number, allow: PlaneType[] = ['narrow'
   return { type: allow[Math.floor(rand() * allow.length)], livery: LIVERIES[Math.floor(rand() * LIVERIES.length)] };
 }
 
+/** Something drawn in full within `dist` of its centre, and as `far` beyond (see main.ts). */
+export interface Detail {
+  near: THREE.Object3D;
+  far: THREE.Object3D;
+  centre: THREE.Vector3;
+  dist: number;
+}
+
+/** The airport; its group's userData.details lists the parts that change with distance. */
 export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
   const b = new MeshBuilder();
   const rand = stream(ap.seed);
@@ -275,6 +284,9 @@ export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
   // Car park with stall lines and parked cars.
   flat(-330, 330, parkQ0, parkQ1, 0.05, col('#55585d'));
   flat(-4, 4, parkQ0, outerQ, 0.06, TAXI);
+  // (Hundreds of cars: in blocks along the car park, boxes from further off.)
+  const BLOCKS = 4;
+  const parked = Array.from({ length: BLOCKS }, () => ({ near: new MeshBuilder(), far: new MeshBuilder() }));
   const carCols = ['#c0392b', '#1f6fb5', '#e9e6df', '#2d2d2d', '#9aa0a6', '#2e8b57', '#d4a017', '#f4f4f2'];
   for (let s = -326; s < 326; s += 2.6) {
     if (Math.abs(s) < 6) continue;
@@ -283,7 +295,10 @@ export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
       if (rand() < 0.62) {
         const p = F.p(s + 1.3, 0.05, q + 2.5 * face);
         const dir = F.dir(0, 0, face);
-        drawProp(b, { kind: 'car', x: p.x, y: p.y, z: p.z, rot: Math.atan2(dir.x, dir.z), color: carCols[Math.floor(rand() * carCols.length)] });
+        const car = { kind: 'car' as const, x: p.x, y: p.y, z: p.z, rot: Math.atan2(dir.x, dir.z), color: carCols[Math.floor(rand() * carCols.length)] };
+        const block = parked[Math.min(BLOCKS - 1, Math.floor(((s + 326) / 652) * BLOCKS))];
+        drawProp(block.near, car);
+        drawPropFar(block.far, car);
       }
     }
   }
@@ -416,6 +431,14 @@ export function buildAirport(ap: Airport, mats: CityMaterials): THREE.Group {
   const g = b.build(mats.materials, mats.depthMaterials);
   g.traverse((o) => {
     if (o instanceof THREE.Mesh) o.receiveShadow = true;
+  });
+  g.userData.details = parked.map((block, k): Detail => {
+    const near = block.near.build(mats.materials, mats.depthMaterials);
+    const far = block.far.build(mats.materials, mats.depthMaterials);
+    far.name = 'far';
+    near.visible = false;
+    g.add(near, far);
+    return { near, far, centre: F.p(-326 + (652 * (k + 0.5)) / BLOCKS, 0, (parkQ0 + parkQ1) / 2), dist: 420 };
   });
   return g;
 }

@@ -1027,9 +1027,27 @@ The user asked to be able to drive around the city.
 - **Checked** in Chrome on seeds 1 and 7: an autopilot drove every highway, the motorway both ways, the crossroad, all eight ramps and the island bridge without leaving the surface; 22 minutes of random driving in all eight vehicles had no falls, no jams and nobody inside the car.
 - **Limits:** the crowds at the squares, clubs, beaches and theme park don't react (the car passes through them). No sound yet.
 
+## Frame rate (done)
+
+Measured on an Iris Xe laptop (on battery) at 1600 × 900, this version against the one before it, in turns:
+
+| View | Before | After |
+|---|---|---|
+| Overview, seed 1 | 21-22 fps, 1,470 draw calls, 2.8M triangles | 30 fps (the animation cap), 650 draw calls, 1.6M triangles |
+| Driving downtown, seed 7 | 24-25 fps | 35-42 fps |
+| Starlight Square, seed 1 | 10-21 fps | 18-21 fps |
+
+- **Meshes** (`MeshBuilder.build`): indexed, with shared corners stored once, 4-byte normals and 8-byte colours.
+- **Distant city** (`cityChunks.ts`): where a block of 3 × 3 chunks shows its massing, one merged mesh per material stands in for it.
+- **Cars and people** (`render/view.ts`): only those in view are packed into the instanced meshes and uploaded. Cars past 420 m lose their wheels and trim.
+- **Forest** (`terrain/mesh.ts`): full trees within 420 m, simple ones beyond. **Airport car park**: boxes beyond 420 m. Terrain skirts share the ground's draw call.
+- **Draw order** (`main.ts`): by material and kind of mesh, as three.js looks the shader up again at every change between them (79 changes a frame, now 7).
+- **Animation timer**: carries over what's left of each 1/30 s, so it reaches 30 fps instead of waiting a whole extra frame.
+
 ## Next
 - Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
-  - Measured on an Iris Xe at 1600 × 900: the Lab test averages 22 fps, the city and driving 12–24 fps (the laptop's clock speed swings a lot). No one layer dominates: buildings, terrain, forest, motorway / port / airport and traffic each draw 0.45–0.75M of about 3M triangles.
+  - Lab: the stress test averaged 22 fps before the frame-rate work; not measured again since.
+  - City: see "Frame rate" above. Busiest view left: Starlight Square at about 20 fps (buildings are about 10 of its 24 ms on the GPU). Next step there: detail distances that adapt to the frame rate.
 - Check the toy trees and the new toy aircraft on screen on a real GPU.
 - Car parks: two cars manoeuvring in the same car park can still block each other until the unjam valve sends one home.
 - The realistic style could also cover the people and the parked buses, trucks and service vehicles in lots (they keep their toy colours).

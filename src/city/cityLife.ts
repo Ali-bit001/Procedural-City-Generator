@@ -28,6 +28,7 @@ import type { P2 } from './graph';
 import type { CityLayout, CityLot, Road } from './layout';
 import { MW } from './motorway';
 import { HAIR, PANTS, SHIRT, SKIN, personGeometries, toyPlastic, type PersonPart } from './toyPeople';
+import { showFirst, type View } from '../render/view';
 
 // ---------------------------------------------------------------- screens
 
@@ -377,6 +378,7 @@ export class CityLife {
   private people: Person[] = [];
   private groups: Group[] = [];
   private parts: Partial<Record<PersonPart, THREE.InstancedMesh>> = {};
+  private looks: { skin: THREE.Color; hair: THREE.Color; shirt: THREE.Color; arms: THREE.Color; pants: THREE.Color }[] = [];
   private balls: THREE.InstancedMesh | null = null;
   private jugglers: number[] = [];
   private plastic = toyPlastic();
@@ -938,29 +940,21 @@ export class CityLife {
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * k * 3).fill(1), 3);
       im.frustumCulled = false;
+      im.visible = false;
       this.root.add(im);
       this.parts[part] = im;
-      return im;
     };
-    const head = make('head', 1);
-    const hair = make('hair', 1);
-    const torso = make('torso', 1);
-    const arm = make('arm', 2);
-    const leg = make('leg', 2);
+    for (const part of ['head', 'hair', 'torso'] as PersonPart[]) make(part, 1);
+    for (const part of ['arm', 'leg'] as PersonPart[]) make(part, 2);
     const pick = (a: string[]) => new THREE.Color(rng.pick(a));
-    this.people.forEach((p, i) => {
+    this.looks = this.people.map((p) => {
       const t = p.tint ? new THREE.Color(p.tint) : null;
       const skin = t ?? pick(SKIN);
       const shirt = t ?? (p.kind === 5 ? new THREE.Color('#f4f4f2') : p.kind === 8 ? new THREE.Color('#1d1d1f') : pick(SHIRT));
-      head.setColorAt(i, skin);
-      hair.setColorAt(i, t ?? (p.kind === 8 ? new THREE.Color('#1d1d1f') : pick(HAIR)));
-      torso.setColorAt(i, shirt);
-      const armC = t ?? (p.kind === 8 || rng.chance(0.5) ? shirt : skin);
+      const hair = t ?? (p.kind === 8 ? new THREE.Color('#1d1d1f') : pick(HAIR));
+      const arms = t ?? (p.kind === 8 || rng.chance(0.5) ? shirt : skin);
       const pants = t ?? (p.kind === 8 ? new THREE.Color('#2a2b2e') : pick(PANTS));
-      for (const s of [0, 1]) {
-        arm.setColorAt(i * 2 + s, armC);
-        leg.setColorAt(i * 2 + s, pants);
-      }
+      return { skin, hair, shirt, arms, pants };
     });
     // Juggling balls: three each.
     if (this.jugglers.length) {
@@ -976,15 +970,11 @@ export class CityLife {
     }
     // Everyone starts hidden; update() shows the groups near the camera.
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) {
-      const im = this.parts[k]!;
-      for (let i = 0; i < im.count; i++) im.setMatrixAt(i, zero);
-    }
     if (this.balls) for (let i = 0; i < this.balls.count; i++) this.balls.setMatrixAt(i, zero);
   }
 
-  /** Pose everyone in a shown group (and hide the rest: far groups, night people by day). */
-  private poseCrowd(force = false): void {
+  /** Pose everyone in view in a shown group (the rest aren't drawn: far groups, night people by day). */
+  private poseCrowd(view: View, force = false): void {
     const P = this.parts;
     if (!P.head) return;
     const t = this.time;
@@ -994,24 +984,10 @@ export class CityLife {
     const flip = new THREE.Matrix4();
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     const e = new THREE.Euler();
-    const hide = (i: number) => {
-      P.torso!.setMatrixAt(i, zero);
-      P.head!.setMatrixAt(i, zero);
-      P.hair!.setMatrixAt(i, zero);
-      for (const s of [0, 1]) {
-        P.leg!.setMatrixAt(i * 2 + s, zero);
-        P.arm!.setMatrixAt(i * 2 + s, zero);
-      }
-    };
-    let touched = false;
-    this.people.forEach((p, i) => {
+    let i = 0;
+    this.people.forEach((p, pi) => {
       const grp = this.groups[p.g];
-      const show = grp.shown && (!p.night || this.night);
-      if (!show) {
-        if (force) hide(i);
-        return;
-      }
-      touched = true;
+      if (!grp.shown || (p.night && !this.night) || !view.sees(p.x, p.y, p.z, 3)) return;
       const ph = p.phase;
       let bob = 0;
       let headYaw = Math.sin(t * 0.35 + ph) * 0.35;
@@ -1155,6 +1131,7 @@ export class CityLife {
         // On the hands: flipped over, hands on the ground (shoulders 1.4 + arms 0.66 above the feet).
         base.multiply(flip.makeTranslation(0, 2.06, 0)).multiply(flip.makeRotationX(Math.PI));
       }
+      const look = this.looks[pi];
       P.torso!.setMatrixAt(i, part.makeTranslation(0, 0.72, 0).premultiply(base));
       rot.makeRotationFromEuler(e.set(headPitch, headYaw, 0, 'YXZ'));
       part.makeTranslation(0, 1.44, 0).multiply(rot).premultiply(base);
@@ -1165,9 +1142,15 @@ export class CityLife {
         P.leg!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.155, 0.72, 0).multiply(rot.makeRotationX(legX[s])).premultiply(base));
         rot.makeRotationFromEuler(e.set(armX[s], 0, armZ[s] * sign, 'ZXY'));
         P.arm!.setMatrixAt(i * 2 + s, part.makeTranslation(sign * 0.45, 1.4, 0).multiply(rot).premultiply(base));
+        P.arm!.setColorAt(i * 2 + s, look.arms);
+        P.leg!.setColorAt(i * 2 + s, look.pants);
       }
+      P.torso!.setColorAt(i, look.shirt);
+      P.head!.setColorAt(i, look.skin);
+      P.hair!.setColorAt(i, look.hair);
+      i++;
     });
-    if (touched || force) for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) P[k]!.instanceMatrix.needsUpdate = true;
+    for (const k of ['head', 'hair', 'torso', 'arm', 'leg'] as PersonPart[]) showFirst(P[k]!, k === 'arm' || k === 'leg' ? i * 2 : i);
     // The jugglers' balls: a cascade from hand to hand.
     if (this.balls) {
       this.jugglers.forEach((pi, j) => {
@@ -1596,7 +1579,7 @@ export class CityLife {
     this.beamGroup.visible = on && this.beams.length > 0;
   }
 
-  update(dt: number, camera: THREE.Vector3): void {
+  update(dt: number, camera: THREE.Vector3, view: View): void {
     dt = Math.min(dt, 0.1);
     this.time += dt;
     this.uTime.value = this.time;
@@ -1612,8 +1595,8 @@ export class CityLife {
         }
         any ||= near;
       }
-      if (changed || this.nightChanged) this.poseCrowd(true);
-      else if (any) this.poseCrowd();
+      if (changed || this.nightChanged) this.poseCrowd(view, true);
+      else if (any) this.poseCrowd(view);
       this.nightChanged = false;
     }
     if (this.beamGroup.visible) {

@@ -34,6 +34,7 @@ import { inset, type P2 } from './graph';
 import type { CityLayout, CityLot } from './layout';
 import { MW, type Motorway } from './motorway';
 import { stationDoors } from './railMesh';
+import { showFirst, type View } from '../render/view';
 import { paint } from '../render/visualStyle';
 import { colorBox, personGeometries, toyPlastic, HAIR, PANTS, SHIRT, SKIN } from './toyPeople';
 
@@ -145,8 +146,6 @@ interface Car {
   grantUntil: number;
   /** Seconds stopped while driving (for the last-resort unjam). */
   stuckT: number;
-  /** Instances written since it last moved (parked cars are only written once). */
-  drawn: boolean;
   x: number;
   y: number;
   z: number;
@@ -203,8 +202,6 @@ interface Ped {
   yieldT: number;
   /** Loop segment last found (a search hint). */
   seg: number;
-  /** Currently drawn (people far from the camera are hidden, and only re-hidden once). */
-  shown: boolean;
   /** Jumping out of the player's way: how far to the side of where they'd be, and the hop's height. */
   ox: number;
   oz: number;
@@ -224,6 +221,8 @@ export interface PlayerCar {
 
 /** Spatial grid cell (m) for finding who is near. */
 const GRID = 32;
+/** Cars nearer than this (m) are drawn with their wheels, glass and trim. */
+const CAR_NEAR = 420;
 /** A vehicle's half width (tyres included). */
 const halfW = (c: { type: number }) => TOY_CARS[c.type].hw + 0.04;
 /** Visitors waiting off the map to come in are neither drawn nor in anybody's way. */
@@ -244,6 +243,7 @@ export class TrafficSystem {
   private carMeshes: { type: number; parts: THREE.InstancedMesh[]; tinted: THREE.InstancedMesh[] }[] = [];
   private wheelMesh: THREE.InstancedMesh | null = null;
   private pedMeshes: Record<string, THREE.InstancedMesh> = {};
+  private pedLooks: { skin: THREE.Color; hair: THREE.Color; shirt: THREE.Color; arms: THREE.Color; legs: THREE.Color }[] = [];
   private lampMeshes: THREE.InstancedMesh[] = [];
   private grid = new Map<number, (Car | Ped)[]>();
   private plastic = toyPlastic();
@@ -299,7 +299,7 @@ export class TrafficSystem {
       const here: Spot = { x: p.x, y: p.y, z: p.z, f: [p.hx, p.hz], mx: p.x, mz: p.z, out: [p.hx, p.hz], e: -1, s: 0 };
       this.player = {
         role: 'car', stops: [], stopIdx: 0, type: p.type, slot: -1, color: new THREE.Color(), home: here, dest: null, stall: -1, state: 'drive', goingHome: false,
-        timer: 0, path: null, s: 1e3, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0, drawn: false, x: 0, y: 0, z: 0, hx: 0, hz: 1, wheel: 0, halfLen: 0, waitNode: -1,
+        timer: 0, path: null, s: 1e3, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0, x: 0, y: 0, z: 0, hx: 0, hz: 1, wheel: 0, halfLen: 0, waitNode: -1,
       };
     }
     const c = this.player;
@@ -389,6 +389,7 @@ export class TrafficSystem {
     this.carMeshes = [];
     this.wheelMesh = null;
     this.pedMeshes = {};
+    this.pedLooks = [];
     this.lampMeshes = [];
     this.edgeHash.clear();
     this.shops = [];
@@ -616,7 +617,7 @@ export class TrafficSystem {
       const d = TOY_CARS[c.type];
       this.cars.push({
         role: 'car', stops: [], stopIdx: 0, type: c.type, slot, color: paint(c.color), home: c.spot, dest: null, stall: -1, state: 'home', goingHome: false,
-        timer: this.rand() < 0.4 ? this.rand() * 2 : 4 + this.rand() * 40, path: null, s: 0, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0, drawn: false,
+        timer: this.rand() < 0.4 ? this.rand() * 2 : 4 + this.rand() * 40, path: null, s: 0, v: 0, i: 0, ev: 0, grantUntil: -1, stuckT: 0,
         x: c.spot.x, y: c.spot.y, z: c.spot.z, hx: c.spot.f[0], hz: c.spot.f[1], wheel: 0, halfLen: (d.zr - d.zf) / 2, waitNode: -1,
       });
     }
@@ -766,7 +767,7 @@ export class TrafficSystem {
       const at = stops.length ? stops[stopIdx % stops.length] : home;
       this.cars.push({
         role, stops, stopIdx, type, slot, color: paint(color), home, dest: stops.length ? at : null, stall: -1, state, goingHome: false, timer, path: null, s: 0, v: 0, i: 0, ev: 0,
-        grantUntil: -1, stuckT: 0, drawn: false, x: at.x, y: at.y, z: at.z, hx: at.f[0], hz: at.f[1], wheel: 0, halfLen: (d.zr - d.zf) / 2, waitNode: -1,
+        grantUntil: -1, stuckT: 0, x: at.x, y: at.y, z: at.z, hx: at.f[0], hz: at.f[1], wheel: 0, halfLen: (d.zr - d.zf) / 2, waitNode: -1,
       });
     };
     // ---- Buses.
@@ -1392,7 +1393,7 @@ export class TrafficSystem {
     const s = this.rand() * L.len;
     return {
       loop, s, dir: this.rand() < 0.5 ? 1 : -1, speed: 1.1 + this.rand() * 0.5, slot: this.peds.length, state: 'walk', lastDoor: -1, timer: 0,
-      ax: 0, az: 0, ay: 0, bx: 0, bz: 0, by: 0, t: 0, toLoop: -1, toK: -1, lastK: -1, x: 0, y: L.y, z: 0, hx: 1, hz: 0, phase: this.rand() * 6, moving: true, yieldT: 0, seg: 1, shown: true, ox: 0, oz: 0, hop: 0,
+      ax: 0, az: 0, ay: 0, bx: 0, bz: 0, by: 0, t: 0, toLoop: -1, toK: -1, lastK: -1, x: 0, y: L.y, z: 0, hx: 1, hz: 0, phase: this.rand() * 6, moving: true, yieldT: 0, seg: 1, ox: 0, oz: 0, hop: 0,
     };
   }
 
@@ -1439,12 +1440,11 @@ export class TrafficSystem {
       const tinted: THREE.InstancedMesh[] = [];
       for (const [bucket, g] of geoms((_b, L) => drawToyCar(L, type, WHITE, { body: true }))) tinted.push(inst(g, bucket === 'solid' ? this.plastic : mats.materials[bucket], n, true));
       for (const [bucket, g] of geoms((_b, L) => drawToyCar(L, type, WHITE, { trim: true }))) parts.push(inst(g, bucket === 'solid' ? this.plastic : mats.materials[bucket], n, false));
-      for (const c of this.cars) if (c.type === type) for (const t of tinted) t.setColorAt(c.slot, c.color);
       this.carMeshes[type] = { type, parts, tinted };
     }
     this.root.add(this.shelters.build(mats.materials));
     const wg = geoms((_b, L) => toyWheel(L, 0.001, 0, 0, 1, 0.75)).get('solid')!;
-    this.wheelMesh = inst(wg, this.plastic, this.cars.length * 4, false);
+    this.wheelMesh = inst(wg, this.plastic, this.cars.reduce((k, c) => k + TOY_CARS[c.type].axles.length * 2, 0), false);
 
     // People: blocky figures, one instanced mesh per body part (tinted per person).
     const n = this.peds.length;
@@ -1460,15 +1460,9 @@ export class TrafficSystem {
     this.peds.forEach((p, i) => {
       const skin = pick(SKIN);
       const shirt = pick(SHIRT);
-      this.pedMeshes.head.setColorAt(i, skin);
-      this.pedMeshes.hair.setColorAt(i, pick(HAIR));
-      this.pedMeshes.torso.setColorAt(i, shirt);
-      const armC = this.rand() < 0.5 ? skin : shirt;
-      this.pedMeshes.arm.setColorAt(i * 2, armC);
-      this.pedMeshes.arm.setColorAt(i * 2 + 1, armC);
-      const pants = pick(PANTS);
-      this.pedMeshes.leg.setColorAt(i * 2, pants);
-      this.pedMeshes.leg.setColorAt(i * 2 + 1, pants);
+      const hair = pick(HAIR);
+      const arms = this.rand() < 0.5 ? skin : shirt;
+      this.pedLooks[i] = { skin, hair, shirt, arms, legs: pick(PANTS) };
       void p;
     });
 
@@ -1482,12 +1476,13 @@ export class TrafficSystem {
 
   // ================================================================ simulation
 
-  update(dt: number, camera?: THREE.Vector3): void {
+  update(dt: number, camera?: THREE.Vector3, view?: View): void {
     dt = Math.min(dt, 0.1);
     this.time += dt;
     for (const c of this.cars) if (c.state === 'drive' && c.stuckT > 120 && (!camera || Math.hypot(camera.x - c.x, camera.z - c.z) > 350)) this.unjam(c);
     // Spatial grid of everyone.
-    this.grid.clear();
+    // (The cells' lists are kept and refilled: people and cars come back to the same streets.)
+    for (const l of this.grid.values()) l.length = 0;
     const put = (a: Car | Ped) => {
       const k = Math.floor(a.x / GRID) * 100003 + Math.floor(a.z / GRID);
       const l = this.grid.get(k);
@@ -1500,7 +1495,7 @@ export class TrafficSystem {
     for (const c of this.cars) this.stepCar(c, dt);
     for (const p of this.peds) this.stepPed(p, dt);
     for (const p of this.peds) if (this.player || p.ox || p.oz || p.hop) this.dodge(p, dt);
-    this.writeInstances(camera);
+    if (view) this.draw(view);
   }
 
   /** Anyone in the player's way jumps aside, and strolls back once it has gone by. */
@@ -2092,32 +2087,28 @@ export class TrafficSystem {
 
   // ================================================================ instances
 
-  private readonly tm = { m: new THREE.Matrix4(), part: new THREE.Matrix4(), flip: new THREE.Matrix4().makeRotationY(Math.PI), q: new THREE.Quaternion(), e: new THREE.Euler(), pos: new THREE.Vector3(), one: new THREE.Vector3(1, 1, 1), sc: new THREE.Vector3(), zero: new THREE.Matrix4().makeScale(0, 0, 0) };
+  private readonly tm = { m: new THREE.Matrix4(), part: new THREE.Matrix4(), flip: new THREE.Matrix4().makeRotationY(Math.PI), q: new THREE.Quaternion(), e: new THREE.Euler(), pos: new THREE.Vector3(), one: new THREE.Vector3(1, 1, 1), sc: new THREE.Vector3() };
 
-  private writeInstances(camera?: THREE.Vector3): void {
+  /** Place the cars, people and signal lamps in view (call it again whenever the view changes). */
+  draw(view: View): void {
     const { m, part, flip, q, e, pos, one, sc } = this.tm;
-    // Cars (a parked one only when it has just stopped).
-    let carsDirty = false;
-    for (let ci = 0; ci < this.cars.length; ci++) {
-      const c = this.cars[ci];
-      if (c.state !== 'drive' && c.drawn) continue;
-      c.drawn = c.state !== 'drive';
-      carsDirty = true;
-      let w = ci * 4;
+    let w = 0;
+    /** Per type: bodies placed, and how many of them have their trim (the near ones, placed first). */
+    const bodies: number[] = [];
+    const far: Car[] = [];
+    const place = (c: Car, near: boolean) => {
       const mesh = this.carMeshes[c.type];
-      if (offMap(c)) {
-        const zero = this.tm.zero;
-        for (const im of mesh.parts) im.setMatrixAt(c.slot, zero);
-        for (const im of mesh.tinted) im.setMatrixAt(c.slot, zero);
-        for (let k = 0; k < TOY_CARS[c.type].axles.length * 2; k++) this.wheelMesh!.setMatrixAt(w++, zero);
-        continue;
-      }
+      const k = bodies[c.type] ?? 0;
+      bodies[c.type] = k + 1;
       const bob = c.state === 'drive' && c.v > 0.5 ? Math.sin(this.time * 9 + c.slot) * 0.025 : 0;
-      e.set(0, Math.atan2(-c.hx, -c.hz), 0);
-      q.setFromEuler(e);
+      q.setFromEuler(e.set(0, Math.atan2(-c.hx, -c.hz), 0));
       m.compose(pos.set(c.x, c.y + bob, c.z), q, one);
-      for (const im of mesh.parts) im.setMatrixAt(c.slot, m);
-      for (const im of mesh.tinted) im.setMatrixAt(c.slot, m);
+      for (const im of mesh.tinted) {
+        im.setMatrixAt(k, m);
+        im.setColorAt(k, c.color);
+      }
+      if (!near) return;
+      for (const im of mesh.parts) im.setMatrixAt(k, m);
       const d = TOY_CARS[c.type];
       for (const z of d.axles) {
         for (const s of [-1, 1]) {
@@ -2129,63 +2120,65 @@ export class TrafficSystem {
           this.wheelMesh!.setMatrixAt(w++, part.premultiply(m));
         }
       }
+    };
+    for (const c of this.cars) {
+      if (offMap(c)) continue;
+      const d = view.dist(c.x, c.y, c.z);
+      if (!view.sees(c.x, c.y, c.z, 8, d)) continue;
+      if (d < CAR_NEAR) place(c, true);
+      else far.push(c);
     }
-    if (carsDirty) {
-      for (const mesh of this.carMeshes) {
-        if (!mesh) continue;
-        for (const im of mesh.parts) im.instanceMatrix.needsUpdate = true;
-        for (const im of mesh.tinted) im.instanceMatrix.needsUpdate = true;
-      }
-      if (this.wheelMesh) this.wheelMesh.instanceMatrix.needsUpdate = true;
+    const trims = bodies.slice();
+    // Further off just the bodies: wheels, glass and bumpers are under a pixel or two.
+    for (const c of far) place(c, false);
+    for (const mesh of this.carMeshes) {
+      if (!mesh) continue;
+      for (const im of mesh.tinted) showFirst(im, bodies[mesh.type] ?? 0);
+      for (const im of mesh.parts) showFirst(im, trims[mesh.type] ?? 0);
     }
-    // People: hips and shoulders swing as they walk.
+    if (this.wheelMesh) showFirst(this.wheelMesh, w);
+    // People: hips and shoulders swing as they walk. Only those near the camera (far away they'd be specks).
     const P = this.pedMeshes;
     if (P.head) {
-      const zero = this.tm.zero;
-      this.peds.forEach((p, i) => {
-        // Only people near the camera are posed (far away they'd be specks); the rest are hidden.
-        if (p.state === 'inside' || (camera && Math.abs(camera.x - p.x) + Math.abs(camera.z - p.z) > 700)) {
-          if (!p.shown) return;
-          p.shown = false;
-          for (const k of ['torso', 'head', 'hair']) P[k].setMatrixAt(i, zero);
-          for (const s of [0, 1]) {
-            P.leg.setMatrixAt(i * 2 + s, zero);
-            P.arm.setMatrixAt(i * 2 + s, zero);
-          }
-          return;
-        }
-        p.shown = true;
+      let i = 0;
+      this.peds.forEach((p, pi) => {
+        if (p.state === 'inside' || Math.abs(view.at.x - p.x) + Math.abs(view.at.z - p.z) > 700 || !view.sees(p.x, p.y, p.z, 2)) return;
         e.set(0, Math.atan2(p.hx, p.hz), 0);
         q.setFromEuler(e);
         const swing = p.moving ? Math.sin(p.phase) * 0.6 : 0;
         const bob = p.moving ? Math.abs(Math.cos(p.phase)) * 0.05 : 0;
         m.compose(pos.set(p.x + p.ox, p.y + bob + p.hop, p.z + p.oz), q, one);
+        const look = this.pedLooks[pi];
         P.torso.setMatrixAt(i, part.makeTranslation(0, 0.72, 0).premultiply(m));
+        P.torso.setColorAt(i, look.shirt);
         P.head.setMatrixAt(i, part.makeTranslation(0, 1.44, 0).premultiply(m));
-        P.hair.setMatrixAt(i, part.makeTranslation(0, 1.44, 0).premultiply(m));
+        P.head.setColorAt(i, look.skin);
+        P.hair.setMatrixAt(i, part);
+        P.hair.setColorAt(i, look.hair);
         for (const s of [0, 1]) {
           const sign = s ? 1 : -1;
           P.leg.setMatrixAt(i * 2 + s, part.makeRotationX(swing * sign).setPosition(sign * 0.155, 0.72, 0).premultiply(m));
+          P.leg.setColorAt(i * 2 + s, look.legs);
           P.arm.setMatrixAt(i * 2 + s, part.makeRotationX(-swing * sign * 0.9).setPosition(sign * 0.45, 1.4, 0).premultiply(m));
+          P.arm.setColorAt(i * 2 + s, look.arms);
         }
+        i++;
       });
-      for (const k of Object.keys(P)) P[k].instanceMatrix.needsUpdate = true;
+      for (const k of Object.keys(P)) showFirst(P[k], k === 'leg' || k === 'arm' ? i * 2 : i);
     }
-    // Signal lamps.
+    // Signal lamps: each head lights one of its three.
     if (this.lampMeshes.length === 3) {
-      let h = 0;
-      const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+      const n = [0, 0, 0];
       for (const s of this.signals) {
+        if (!s.heads.length || !view.sees(s.x, s.heads[0].red.y, s.z, 25)) continue;
         for (const head of s.heads) {
           const st = signalState(s, this.time, head.group);
+          const k = st === 'r' ? 0 : st === 'a' ? 1 : 2;
           q.setFromEuler(e.set(0, head.rot, 0));
-          const lamps = [head.red, head.amber, head.green];
-          const lit = [st === 'r', st === 'a', st === 'g'];
-          for (let k = 0; k < 3; k++) this.lampMeshes[k].setMatrixAt(h, lit[k] ? m.compose(lamps[k], q, one) : zero);
-          h++;
+          this.lampMeshes[k].setMatrixAt(n[k]++, m.compose([head.red, head.amber, head.green][k], q, one));
         }
       }
-      for (const lm of this.lampMeshes) lm.instanceMatrix.needsUpdate = true;
+      this.lampMeshes.forEach((lm, k) => showFirst(lm, n[k]));
     }
   }
 }

@@ -187,7 +187,8 @@ export class DriveWorld {
 
   private collect(g: THREE.Object3D, out: THREE.Mesh[]): void {
     g.traverse((m) => {
-      if (!(m instanceof THREE.Mesh) || m instanceof THREE.InstancedMesh || SOFT.has(m.name)) return;
+      // ('far': the distant stand-in for something that's there in full as well.)
+      if (!(m instanceof THREE.Mesh) || m instanceof THREE.InstancedMesh || SOFT.has(m.name) || m.parent?.name === 'far') return;
       m.updateWorldMatrix(true, false);
       out.push(m);
     });
