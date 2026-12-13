@@ -8,6 +8,7 @@ import type { Light, Prop } from '../spec';
 import { STYLE_ID } from '../../render/windowMaterial';
 import { drawSacred } from './sacredMesher';
 import { drawUtility } from './utilityMesher';
+import { drawLandmark } from './landmarkMesher';
 import { doorMarks, drawCar, drawCarFar } from './vehicleMesher';
 import { toyStuds, toyWheel } from './toyMesher';
 
@@ -30,6 +31,7 @@ export function drawProp(b: MeshBuilder, p: Prop): void {
 
   if (drawSacred(L, p)) return;
   if (drawUtility(L, p)) return;
+  if (drawLandmark(L, p)) return;
   switch (p.kind) {
     case 'lounger': {
       // Pool lounger along local z, backrest at +z.
@@ -1438,6 +1440,7 @@ export function drawPropFar(b: MeshBuilder, p: Prop): boolean {
   const L = new LocalFrame(b, p.x, p.y, p.z, p.rot);
   if (drawSacred(L, p, true)) return true;
   if (drawUtility(L, p, true)) return true;
+  if (drawLandmark(L, p, true)) return true;
   const c1 = col(p.color);
   switch (p.kind) {
     case 'car':

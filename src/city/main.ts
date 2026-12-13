@@ -34,6 +34,7 @@ import { setTreeStyle, type TreeStyle } from '../render/treeStyle';
 import { setVisualStyle, type VisualStyle } from '../render/visualStyle';
 import { ToyForest } from '../render/toyForest';
 import { View } from '../render/view';
+import { Sky } from '../render/sky';
 import { PLAN_NAMES, PLAN_TYPES } from './plans';
 import { drawZoningMap, zoningLegend } from './zoningMap';
 
@@ -65,11 +66,11 @@ labelRenderer.setSize(window.innerWidth, window.innerHeight);
 labelRenderer.domElement.style.cssText = 'position:fixed;inset:0;pointer-events:none';
 document.body.appendChild(labelRenderer.domElement);
 
-const SKY_DAY = new THREE.Color('#bcd6e8');
-const SKY_NIGHT = new THREE.Color('#0b1222');
+const sky = new Sky();
 const scene = new THREE.Scene();
-scene.background = SKY_DAY.clone();
-scene.fog = new THREE.Fog(SKY_DAY.clone(), 2200, 11000);
+scene.background = sky.horizon.clone();
+scene.fog = new THREE.Fog(sky.horizon.clone(), 2200, 11000);
+scene.add(sky.mesh);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.35;
@@ -145,6 +146,8 @@ const params = {
   farDist: 750,
   sunAzimuth: 135,
   sunElevation: 40,
+  /** Cloud cover, 0 (clear) .. 1 (mostly cloudy). */
+  clouds: THREE.MathUtils.clamp(Number(url.get('clouds') ?? 0.45), 0, 1),
   newSeed: () => {
     params.seed = Math.floor(Math.random() * 99999) + 1;
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
@@ -207,6 +210,11 @@ view.add(params, 'nearDist', 100, 600, 10).name('full detail within').onChange((
 view.add(params, 'farDist', 300, 2500, 50).name('facades within').onChange(() => chunks && (chunks.farDist = params.farDist));
 view.add(params, 'sunAzimuth', 0, 360, 1).name('sun azimuth').onChange(() => requestRender(true));
 view.add(params, 'sunElevation', 5, 85, 1).name('sun elevation').onChange(() => requestRender(true));
+view.add(params, 'clouds', 0, 1, 0.05).name('☁ clouds').onChange(() => {
+  sky.setClouds(params.clouds);
+  requestRender();
+});
+sky.setClouds(params.clouds);
 view.close();
 const statsEl = document.createElement('div');
 statsEl.style.cssText = 'padding:6px 8px;font-size:11px;opacity:.85;line-height:1.5';
@@ -264,9 +272,9 @@ function applyQuality(): void {
 
 function applyTimeOfDay(): void {
   const night = params.night;
-  const sky = night ? SKY_NIGHT : SKY_DAY;
-  (scene.background as THREE.Color).copy(sky);
-  (scene.fog as THREE.Fog).color.copy(sky);
+  sky.setNight(night);
+  (scene.background as THREE.Color).copy(sky.horizon);
+  (scene.fog as THREE.Fog).color.copy(sky.horizon);
   hemi.color.set(night ? '#2a3a66' : '#dfeeff');
   hemi.groundColor.set(night ? '#0b0f18' : '#6b7a52');
   hemi.intensity = night ? 0.4 : 1.1;
@@ -456,6 +464,13 @@ function focusPose(what: string | null): [THREE.Vector3, THREE.Vector3] | null {
     t = lotAt((l) => l.plan.form === 'supertall');
     if (t) t.y += 260;
     r = 1000;
+  } else if (what === 'tower' || what === 'gate' || what === 'museum' || what === 'minar') {
+    // The other landmarks: observation tower, triumphal gate, museum, monument tower.
+    const form = { tower: 'observationTower', gate: 'monumentGate', museum: 'museum', minar: 'minar' }[what];
+    t = lotAt((l) => l.plan.civic === form);
+    const [lift, rr] = { tower: [110, 420], gate: [18, 120], museum: [12, 130], minar: [30, 130] }[what];
+    if (t) t.y += lift;
+    r = rr;
   }
   else if (what === 'port') {
     t = lotAt((l) => l.plan.kind === 'port');
@@ -993,6 +1008,13 @@ renderer.setAnimationLoop((time: number) => {
     }
   }
   const sunKey = `${params.sunAzimuth},${params.sunElevation}`;
+  if (sunKey !== lastSunKey) {
+    // The sun by day and the moon by night stand where the light comes from, but no higher than 22°:
+    // the camera never looks above the horizon by more than half its field of view.
+    const az = THREE.MathUtils.degToRad(params.sunAzimuth);
+    const el = THREE.MathUtils.degToRad(Math.min(params.sunElevation, 22));
+    sky.setLight(new THREE.Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)));
+  }
   placeSun(sunKey !== lastSunKey);
   lastSunKey = sunKey;
   if (params.animate && anim.count + helis.count + trains.count + air.count + traffic.count.cars + traffic.count.peds + life.count + leisure.count > 0) {
@@ -1049,6 +1071,7 @@ renderer.setAnimationLoop((time: number) => {
       if (toyForest) toyForest.root.visible = false;
     }
     if (h === 'water' && terrain) terrain.water.visible = false;
+    if (h === 'sky') sky.mesh.visible = false;
   }
   if (needsRender) {
     needsRender = false;

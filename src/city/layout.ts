@@ -795,7 +795,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
         builtSpecials.add(r);
         placed.push(r.rect);
         lots.push({ plan: r.plan, seed: nextSeed(), matrix: lotMatrix(r.o, r.t, y), district: r.district, site: cfg.site });
-        if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: y + (r.plan.form === 'supertall' ? 640 : 35), z: c[1], kind: 'landmark' });
+        if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: y + labelLift(r.plan), z: c[1], kind: 'landmark' });
       }
       packBlock(blk.zone, blk.district, y, placed, cfg.site, blk.zone.length === blk.hws.length ? blk.hws : undefined, blk.zone.length === blk.rails.length ? blk.rails : undefined);
       // Leftover corners of residential blocks become little groves.
@@ -947,7 +947,7 @@ export function generateCity(map: TerrainMap, forcedPlan?: string | null): CityL
     blockList.push({ pts: ring.slice(), district: r.district });
     lots.push({ plan: r.plan, seed: nextSeed(), matrix: lotMatrix(r.o, r.t, top - 0.01), district: r.district, site });
     const c = centroidR(r.rect);
-    if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: top + 35, z: c[1], kind: 'landmark' });
+    if (r.plan.label) labels.push({ text: r.plan.label, sub: '', x: c[0], y: top + labelLift(r.plan), z: c[1], kind: 'landmark' });
   }
 
   /** Pack lots along every edge of zone polygon A (CCW), longest edges first. */
@@ -1549,6 +1549,16 @@ function subtractRects(p: P2, q: P2, rects: Rect4[]): P2[][] {
 
 // ---------------------------------------------------------------- specials
 
+/** How far above its ground a landmark's label floats (clear of the top of the tall ones). */
+function labelLift(p: LotPlan): number {
+  if (p.form === 'supertall') return 640;
+  if (p.civic === 'observationTower') return 290;
+  if (p.civic === 'minar') return 90;
+  if (p.civic === 'monumentGate') return 65;
+  if (p.civic === 'museum') return 50;
+  return 35;
+}
+
 function citySpecials(rng: RNG, c: P2, v: P2, along: P2, R: number, indSign: number, bias: CityPlan['landmarkBias'], rail: P2[] = []): SpecialReq[] {
   const out: SpecialReq[] = [];
   const at = (u: number, w: number): P2 => [c[0] + along[0] * u + v[0] * w, c[1] + along[1] * u + v[1] * w];
@@ -1595,6 +1605,14 @@ function citySpecials(rng: RNG, c: P2, v: P2, along: P2, R: number, indSign: num
   for (let k = 0; k < 6; k++) civic('primarySchool', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.2, 1.1) * R), 0.15), notInd));
   for (let k = 0; k < 3; k++) civic('park', undefined, all(pref(['midres', 'suburb']), near(at(rng.range(-1, 1) * R, rng.range(0.3, 1.1) * R), 0.15), notInd));
   worship(rng.pick<WorshipStyle>(['gothic', 'dravidian', 'gurdwara', 'orthodox', 'stupa']), rng.pick(['Cathedral', 'Temple', 'Gurdwara', 'Old Church', 'Monastery']), all(pref(['inner', 'midres']), near(at(rng.range(-0.6, 0.6) * R, R * 0.5), 0.2), notInd));
+  // More landmarks, from their own random stream so the rest of the plan keeps its draws: an observation
+  // tower out towards the water, a triumphal gate on the way to the central park, a domed museum by the
+  // park and a monument tower in a garden further out.
+  const lr = new RNG(hashSeed(Math.round(c[0] * 10), Math.round(c[1] * 10), 0x1a9d));
+  civic('observationTower', lr.pick(['City Tower', 'Lookout Tower', 'Skyline Tower', 'TV Tower']), all(pref(['inner', 'midres', 'cbd']), near(at((lr.chance(0.5) ? 1 : -1) * R * lr.range(0.3, 0.5), -R * 0.15), 0.5), notInd));
+  civic('monumentGate', lr.pick(['Victory Gate', 'Freedom Gate', 'Unity Gate', 'Gateway Arch']), all(pref(['inner', 'cbd', 'midres']), near(at(lr.range(-0.15, 0.15) * R, R * 0.15), 0.6), notInd));
+  civic('museum', lr.pick(['National Museum', 'City Museum', 'Museum of Art', 'History Museum']), all(pref(['inner', 'midres']), near(at(lr.range(-0.3, 0.3) * R, R * 0.32), 0.5), notInd));
+  civic('minar', lr.pick(['Freedom Minar', 'Victory Column', 'Unity Monument', 'Independence Minar']), all(pref(['midres', 'inner', 'suburb']), near(at(lr.range(-0.5, 0.5) * R, R * 0.55), 0.3), notInd));
   // The theme park: out along the waterfront, away from downtown.
   civic('themePark', rng.pick(['Funland', 'Joyland', 'Adventure Kingdom', 'Galaxy Park']), all(pref(['midres', 'suburb', 'elite']), near(at((rng.chance(0.5) ? 1 : -1) * R * rng.range(0.55, 0.85), R * 0.15), 0.5), notInd));
   return out;

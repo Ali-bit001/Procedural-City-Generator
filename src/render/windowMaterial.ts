@@ -92,7 +92,7 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
     vec2 lp = p - cell * vec2(bw, fh);
     float pane = wHash(cell.x * 7.13 + cell.y * 3.71 + seed * 31.0);
     float floorLit = wHash(cell.y * 1.37 + seed * 11.0);
-    glow = (pane < 0.3 || floorLit < 0.15) ? 0.0 : 0.3 + 0.5 * pane;
+    glow = (pane < 0.4 || floorLit < 0.15) ? 0.0 : 0.3 + 0.5 * pane;
     if (st < 22.5) {
       office = 0.2;
       glass = step(0.5, lp.x) * step(lp.x, bw - 0.5) * step(0.95, lp.y) * step(lp.y, fh - 0.55);
@@ -117,7 +117,7 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
     float n = max(1.0, floor(s.x / 1.5 + 0.5));
     float mull = wLines(p.x, s.x / n, 0.035);
     float pane = wHash(floor(p.x / (s.x / n)) * 7.13 + seed * 31.0);
-    glow = pane < 0.2 ? 0.0 : 0.3 + 0.4 * pane;
+    glow = pane < 0.35 ? 0.0 : 0.3 + 0.4 * pane;
     office = 1.0;
     float spandrel = step(p.y, 0.85);
     float slab = step(s.y - 0.12, p.y);
@@ -126,12 +126,12 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
   } else if (st < 6.5) {                // shopfront
     float n = max(1.0, floor(s.x / 1.6 + 0.5));
     glass = step(0.06, edge) * (1.0 - wLines(p.x, s.x / n, 0.03)) * step(0.03, abs(p.y - (s.y - 0.55)));
-    glow = 1.25;
+    glow = 1.5;
   } else if (st < 7.5) {                // roller shutter, some half open
     float openH = step(0.6, seed) * s.y * (0.3 + 0.35 * wHash(seed * 17.0));
     o.color = base * (0.82 + 0.18 * step(0.5, fract(p.y * 7.0)));
     o.rough = 0.45; o.metal = 0.35;
-    if (p.y < openH) { glass = step(0.05, edge); glow = 1.8; }
+    if (p.y < openH) { glass = step(0.05, edge); glow = 1.6; }
     if (min(p.x, s.x - p.x) < 0.06) o.color = base * 0.55;
   } else if (st < 8.5) {                // door: panel + small glass + panel outlines + handle
     glass = wBox(p, vec2(s.x * 0.22, s.y * 0.68), vec2(s.x * 0.78, s.y * 0.9));
@@ -160,7 +160,7 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
     float bw = s.x / n;
     float lx = mod(p.x, bw);
     float pane = wHash(floor(p.x / bw) * 7.13 + seed * 31.0);
-    glow = pane < 0.2 ? 0.0 : 0.35 + 0.45 * pane;
+    glow = pane < 0.3 ? 0.0 : 0.35 + 0.45 * pane;
     office = 1.0;
     glass = step(0.2, lx) * step(lx, bw - 0.2) * step(0.95, p.y) * step(p.y, s.y - 0.45) * step(0.02, abs(lx - bw * 0.5));
     o.rough = 0.8;
@@ -230,9 +230,13 @@ WinOut winPattern(vec2 p, vec4 win, vec3 base) {
   o.color = mix(o.color, glassCol, glass);
   o.rough = mix(o.rough, 0.08, glass);
   o.metal = mix(o.metal, 0.45, glass);
-  vec3 warm = vec3(1.0, 0.72, 0.42) * (0.7 + 0.6 * wHash(seed * 33.0));
-  warm = mix(warm, vec3(0.78, 0.87, 1.0), office * 0.7);
-  o.emissive = warm * glass * lit * uNight * glow * (1.0 - curtain * 0.35);
+  // Lamplight behind the glass: kept well under the bloom threshold so a lit window reads as a warm
+  // pane, not a white blob with a halo. Rooms vary from dim to bright.
+  vec3 warm = vec3(1.0, 0.68, 0.36) * (0.36 + 0.34 * wHash(seed * 33.0));
+  warm = mix(warm, vec3(0.62, 0.72, 0.86) * 0.55, office * 0.7);
+  // Distant massing walls are tiny on screen: they keep more of their glow so the skyline still sparkles.
+  if (st > 21.5) warm *= 1.1;
+  o.emissive = warm * glass * lit * uNight * glow * (1.0 - curtain * 0.45);
   return o;
 }
 `;

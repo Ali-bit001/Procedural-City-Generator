@@ -29,6 +29,7 @@ import { FARM_STYLES, generateFarm, farmLotSize, type FarmStyle } from '../build
 import { CIVIC_FORMS, STADIUM_DESIGNS, civicLotSize, generateCivic, pickCivicForm, type CivicForm } from '../buildings/types/civic';
 import type { ApartmentStyle, HouseStyle, MidriseStyle, RowStyle, TowerStyle } from '../buildings/styles/palettes';
 import type { DetailOptions, HouseModel } from '../buildings/spec';
+import { Sky } from '../render/sky';
 
 // URL options (handy for sharing a view): ?seed=1337&type=mid-rise&night=1&lots=20&cam=x,y,z,tx,ty,tz
 const url = new URLSearchParams(location.search);
@@ -54,9 +55,11 @@ labelRenderer.domElement.style.inset = '0';
 labelRenderer.domElement.style.pointerEvents = 'none';
 document.body.appendChild(labelRenderer.domElement);
 
+const sky = new Sky();
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#bcd6e8');
-scene.fog = new THREE.Fog('#bcd6e8', 260, 650);
+scene.background = sky.horizon.clone();
+scene.fog = new THREE.Fog(sky.horizon.clone(), 260, 650);
+scene.add(sky.mesh);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.35;
@@ -148,6 +151,7 @@ const CIVIC_GROUPS: Record<string, CivicForm[]> = {
   education: ['primarySchool', 'highSchool', 'university'],
   public: ['stadium', 'trainStation', 'busStand', 'parkingGarage', 'fireStation', 'policeStation'],
   'parks & services': ['park', 'zoo', 'wasteYard', 'collectionPoint', 'utility'],
+  landmarks: ['observationTower', 'monumentGate', 'museum', 'minar'],
 };
 /** Small civic things that fit between ordinary buildings on a mixed street. */
 const STREET_CIVIC: CivicForm[] = ['clinic', 'primarySchool', 'fireStation', 'policeStation', 'parkingGarage', 'park', 'collectionPoint', 'busStand'];
@@ -253,6 +257,9 @@ function updateSun(): void {
   const el = THREE.MathUtils.degToRad(params.sunElevation);
   const r = 300;
   sun.position.set(Math.cos(az) * Math.cos(el) * r, Math.sin(el) * r, Math.sin(az) * Math.cos(el) * r);
+  // The sky's sun (or moon) on the light's bearing, at most 22° up so the camera can see it.
+  const skyEl = THREE.MathUtils.degToRad(Math.min(params.sunElevation, 22));
+  sky.setLight(new THREE.Vector3(Math.cos(az) * Math.cos(skyEl), Math.sin(skyEl), Math.sin(az) * Math.cos(skyEl)));
   sun.target.position.set(0, 0, 0);
   const cam = sun.shadow.camera;
   const ext = streetLength / 2 + 25;
@@ -268,9 +275,9 @@ function updateSun(): void {
 
 function applyTimeOfDay(): void {
   const night = params.night;
-  const sky = new THREE.Color(night ? '#0b1222' : '#bcd6e8');
-  scene.background = sky;
-  (scene.fog as THREE.Fog).color.copy(sky);
+  sky.setNight(night);
+  (scene.background as THREE.Color).copy(sky.horizon);
+  (scene.fog as THREE.Fog).color.copy(sky.horizon);
   hemi.color.set(night ? '#2a3a66' : '#dfeeff');
   hemi.groundColor.set(night ? '#0b0f18' : '#6b7a52');
   hemi.intensity = night ? 0.45 : 1.1;

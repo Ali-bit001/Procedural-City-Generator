@@ -300,6 +300,11 @@ export type PropKind =
   | 'lounger'
   | 'parasol'
   | 'bins'
+  /** City landmarks (see mesher/landmarkMesher.ts). */
+  | 'obsTower'
+  | 'triumphArch'
+  | 'minarTower'
+  | 'portico'
   | 'bench';
 
 /**

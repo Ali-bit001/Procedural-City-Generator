@@ -9,6 +9,7 @@ import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRe
 import GUI from 'lil-gui';
 import { DEFAULT_TERRAIN, generateTerrain, heightAt, type TerrainMap, type TerrainParams } from './generate';
 import { buildTerrainScene, updateTerrainLod, type TerrainScene } from './mesh';
+import { Sky } from '../render/sky';
 
 const url = new URLSearchParams(location.search);
 const camRaw = url.get('cam')?.split(',').map(Number);
@@ -29,10 +30,11 @@ labelRenderer.domElement.style.cssText = 'position:fixed;inset:0;pointer-events:
 document.body.appendChild(labelRenderer.domElement);
 const labels = new THREE.Group();
 
-const SKY = new THREE.Color('#bcd6e8');
+const sky = new Sky();
 const scene = new THREE.Scene();
-scene.background = SKY;
-scene.fog = new THREE.Fog(SKY, 2800, 8500);
+scene.background = sky.horizon.clone();
+scene.fog = new THREE.Fog(sky.horizon.clone(), 2800, 8500);
+scene.add(sky.mesh);
 const hemi = new THREE.HemisphereLight('#dfeeff', '#6b7a52', 1.15);
 const sun = new THREE.DirectionalLight('#fff3df', 2.4);
 scene.add(hemi, sun, labels);
@@ -100,6 +102,9 @@ function updateSun(): void {
   const az = THREE.MathUtils.degToRad(params.sunAzimuth);
   const el = THREE.MathUtils.degToRad(params.sunElevation);
   sun.position.set(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).multiplyScalar(1000);
+  // The sky's sun (or moon) on the light's bearing, at most 22° up so the camera can see it.
+  const skyEl = THREE.MathUtils.degToRad(Math.min(params.sunElevation, 22));
+  sky.setLight(new THREE.Vector3(Math.cos(az) * Math.cos(skyEl), Math.sin(skyEl), Math.sin(az) * Math.cos(skyEl)));
   requestRender();
 }
 

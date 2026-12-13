@@ -9,6 +9,8 @@
 import { groundPoly } from './lotMesher';
 import * as THREE from 'three';
 import { MeshBuilder, TEMPLATES, col } from './MeshBuilder';
+import { drawPropFar } from './propMesher';
+import { LANDMARK_PROPS } from './landmarkMesher';
 import { getTreeStyle, toyGreen } from '../../render/treeStyle';
 import { bowlMesh } from './bowlMesher';
 import { massTop, roofRise, type HouseModel, type Mass, type PolyMass } from '../spec';
@@ -70,6 +72,8 @@ export function buildMassingGeometry(model: HouseModel): MeshBuilder {
     else crown(b, x, 2.4, -2.2, 1.7, 1.6, STREET_TREE);
   }
   (model.polyMasses ?? []).forEach((pm, i) => polyPrism(b, pm, model.seed + i * 7919));
+  // Monuments and big domes are what a skyline is recognised by: they stay, in their far form.
+  for (const p of model.props) if (LANDMARK_PROPS.has(p.kind) || (p.kind === 'dome' && (p.w ?? 0) >= 8)) drawPropFar(b, p);
   return b;
 }
 

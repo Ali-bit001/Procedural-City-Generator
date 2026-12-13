@@ -47,6 +47,7 @@ export interface LotMeshOptions {
 const FAR_PROPS: ReadonlySet<PropKind> = new Set<PropKind>([
   'waterTank', 'waterTower', 'solarPanels', 'helipad', 'spire', 'cellTower', 'antennaCluster', 'bigDish', 'coolingTower', 'bmu', 'roofSign', 'pylonSign', 'fuelCanopy', 'truck', 'smokestack', 'storageTank', 'silo', 'pipeRack', 'conveyor', 'container', 'craneRails', 'turbineTower', 'carWashBay',
   'grandstand', 'floodlight', 'train', 'parkingDeck', 'garageRamp', 'statue', 'scoreboard', 'sightScreen', 'hyperTower', 'reactorDome', 'footbridge', 'aviary', 'gateArch', 'adBoards', 'ramp', 'gazebo', 'fountain', 'mound', 'waterTowerTall', 'clockTower', 'skip', 'pond', 'platformCanopy',
+  'obsTower', 'triumphArch', 'minarTower', 'portico',
 ]);
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);

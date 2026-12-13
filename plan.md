@@ -1044,6 +1044,33 @@ Measured on an Iris Xe laptop (on battery) at 1600 × 900, this version against 
 - **Draw order** (`main.ts`): by material and kind of mesh, as three.js looks the shader up again at every change between them (79 changes a frame, now 7).
 - **Animation timer**: carries over what's left of each 1/30 s, so it reaches 30 fps instead of waiting a whole extra frame.
 
+## More landmarks, softer window light at night (done)
+
+Four landmarks join the supertall in every city, each a civic lot (`types/civic/monuments.ts`) built round one big prop (`mesher/landmarkMesher.ts`):
+
+| Landmark | Where | What |
+|---|---|---|
+| Observation tower (City / Lookout / Skyline / TV Tower) | towards the water, off downtown | ~250 m: a visitor hall, a tapering concrete shaft, a glazed pod (a saucer, or a sphere on three legs), a sky deck, a red and white mast with aviation lights. Fountains and flags at the entrance. |
+| Victory / Freedom / Unity Gate | between downtown and Central Park | A triumphal arch with columns, reliefs, an attic and a bronze figure; lamps along the arch at night. An avenue up to it between two reflecting pools with jets and flags. |
+| Museum | by Central Park | Two floors of arched windows, a columned portico with a pediment, a dome on a drum (lead, copper green or gilt), a forecourt with fountains and statues. |
+| Freedom Minar / Victory Column | further out, in a garden | A tower on a terraced star plinth: a flared fluted foot, galleries ringed with lamps, a domed kiosk. Four walks, fountains and flower beds. |
+
+- The props keep their full shape at the far level of detail and a simpler one in the massing, so they stay on the skyline from anywhere (big domes, over 8 m, now show in the massing too).
+- Placement draws from its own random stream; the new lots still shift the rest of each city a little.
+- `?focus=tower|gate|museum|minar` looks at each one; the Lab has them under civic form "landmarks".
+
+Night: lit windows were near-white with a bloom halo. Rooms now glow at roughly half the strength, in a warmer colour, and vary from dim to bright; office floors (curtain walls, punched grids, the distant massing) leave more panes dark. Shopfronts and signs are a little brighter than windows, as before.
+
+## Sky: clouds, sun, moon and stars (done)
+
+One shader dome (`render/sky.ts`) behind the city, the Building Lab and the Terrain Lab, in place of the flat background colour:
+
+- **Day:** blue overhead fading to a hazy horizon (the fog takes the horizon's colour, so the land fades into it), the sun with a glow, clouds drifting slowly, bright towards the sun and grey underneath.
+- **Night:** a deep blue-black sky; stars that twinkle, with a few bright ones, fading out towards the horizon; a faint Milky Way with more, fainter stars along it; the moon (a lit sphere with darker seas, a soft edge and a halo that blooms a little); dim clouds, silvered near the moon and faintly warm underneath from the city.
+- The sun and the moon stand on the light's bearing, so shadows agree with them. They are drawn at most 22° up: the orbit camera never looks higher than the horizon plus half its field of view.
+- **Clouds:** a "☁ clouds" slider in View (0 = clear), or `?clouds=0..1`; default 0.45. `?hide=sky` turns the dome off.
+- **Cost:** it's drawn last among the opaque things at the far plane, so it only shades the pixels where sky shows. Over the whole screen at 1600 × 900 on the Iris Xe: about 3 ms by day and 5 ms at night. A typical view shows sky on a third of the screen or less.
+
 ## Next
 - Frame-rate tuning on the real GPU: run the Lab's `?stress=30&bench=20` and the city, then set the budget (the city is at about 1,200 draw calls).
   - Lab: the stress test averaged 22 fps before the frame-rate work; not measured again since.

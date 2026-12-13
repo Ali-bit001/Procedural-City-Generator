@@ -12,16 +12,19 @@ import { stadium, type StadiumDesign } from './stadium';
 import { collectionPoint, graveyard, utility, wasteYard } from './parks';
 import { themePark } from './themePark';
 import { park, zoo } from './landscape';
+import { minar, monumentGate, museum, observationTower } from './monuments';
 
 export type CivicForm =
   | 'hospital' | 'clinic'
   | 'primarySchool' | 'highSchool' | 'university'
   | 'stadium' | 'trainStation' | 'busStand' | 'parkingGarage' | 'fireStation' | 'policeStation'
-  | 'park' | 'zoo' | 'wasteYard' | 'collectionPoint' | 'utility' | 'graveyard' | 'themePark';
+  | 'park' | 'zoo' | 'wasteYard' | 'collectionPoint' | 'utility' | 'graveyard' | 'themePark'
+  | 'observationTower' | 'monumentGate' | 'museum' | 'minar';
 
 export const CIVIC_FORMS: CivicForm[] = [
   'hospital', 'clinic', 'primarySchool', 'highSchool', 'university', 'stadium', 'trainStation', 'busStand',
   'parkingGarage', 'fireStation', 'policeStation', 'park', 'zoo', 'wasteYard', 'collectionPoint', 'utility', 'graveyard', 'themePark',
+  'observationTower', 'monumentGate', 'museum', 'minar',
 ];
 
 /** Lot size ranges per form: [wMin, wMax, dMin, dMax]. */
@@ -44,16 +47,23 @@ export const CIVIC_LOTS: Record<CivicForm, [number, number, number, number]> = {
   utility: [42, 56, 40, 54],
   graveyard: [40, 72, 34, 58],
   themePark: [182, 202, 150, 168],
+  observationTower: [62, 70, 62, 70],
+  monumentGate: [96, 108, 76, 86],
+  museum: [104, 118, 86, 98],
+  minar: [72, 80, 72, 80],
 };
 
 /** Relative frequency when a civic form is picked at random (small neighbourhood things are common). */
 export const CIVIC_WEIGHTS: Record<CivicForm, number> = {
   hospital: 6, clinic: 12, primarySchool: 10, highSchool: 6, university: 3, stadium: 3, trainStation: 3, busStand: 6,
   parkingGarage: 8, fireStation: 7, policeStation: 7, park: 12, zoo: 2, wasteYard: 3, collectionPoint: 9, utility: 5, graveyard: 4, themePark: 0,
+  observationTower: 0, monumentGate: 0, museum: 0, minar: 0,
 };
 
 export function pickCivicForm(rng: RNG, among: CivicForm[] = CIVIC_FORMS): CivicForm {
-  return rng.weighted(among.map((f) => [f, CIVIC_WEIGHTS[f]] as const));
+  // Forms that are never picked at random (landmarks) are still picked evenly when asked for as a group.
+  const none = among.every((f) => !CIVIC_WEIGHTS[f]);
+  return rng.weighted(among.map((f) => [f, none ? 1 : CIVIC_WEIGHTS[f]] as const));
 }
 
 export function civicLotSize(rng: RNG, form: CivicForm): { w: number; d: number } {
@@ -76,6 +86,7 @@ export interface CivicSpec {
 const GENERATORS: Record<CivicForm, (s: Site) => void> = {
   hospital, clinic, primarySchool, highSchool, university, stadium, trainStation, busStand,
   parkingGarage, fireStation, policeStation, park, zoo, wasteYard, collectionPoint, utility, graveyard, themePark,
+  observationTower, monumentGate, museum, minar,
 };
 
 export function generateCivic(spec: CivicSpec): HouseModel {
